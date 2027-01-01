@@ -1,0 +1,255 @@
+/// The `bloodlips` command.
+namespace bloodlips
+
+priv const USAGE: str = "BloodLips: layered art in, a finished NFT collection out
+
+  blood run -- check      read the config and art, and show how the traits fall
+  blood run -- preview    draw a contact sheet of the first 25 tokens
+  blood run -- build      draw every token and write its metadata
+  blood run -- metadata   rewrite the metadata only, after you set image_base
+
+  --config FILE   the config to use (default: bloodlips.toml)
+  --count N       how many tokens preview draws (1 to 400)
+"
+
+priv struct Args {
+    verb: str,
+    config: str,
+    count: u64,
+}
+
+priv fn parse_args(args: Vec<str>) -> Args fails { Problem } {
+    let out = Args { verb: "", config: "bloodlips.toml", count: 25 }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--config" || a == "--count" {
+            if i + 1 >= args.len() { fail Problem { msg: "$a needs a value" } }
+            let v = args[i + 1].clone()
+            if a == "--config" { out.config = move v } else {
+                let n: Option<u64> = try std.num.parse_u64(v)
+                let count = n ?? 0
+                if count == 0 || count > 400 { fail Problem { msg: "--count goes from 1 to 400" } }
+                out.count = count
+            }
+            i += 2
+            continue
+        }
+        if !out.verb.is_empty() || a.starts_with("--") && a != "--help" { fail Problem { msg: "I don't know what \"$a\" means here. Use check, preview, build or metadata" } }
+        out.verb = move a
+        i += 1
+    }
+    out
+}
+
+priv fn say(s: str) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out(s) catch { std.sys.IoError { .. } => fail Problem { msg: "can't write to the terminal" } }
+}
+
+/// Readable by everyone, so a web server can serve it. Blood's own `Fs.write` makes private files.
+priv fn write_public(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o644)?
+    defer { std.sys.Fs.close(move fd) ?? () }
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+priv fn save(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Problem } {
+    write_public(path, bytes) catch { std.sys.IoError { .. } => fail Problem { msg: "can't write \"$path\". Is the disk full?" } }
+}
+
+priv fn fresh_dir(path: str) needs { std.sys.Fs } fails { Problem } {
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove_tree(path)? }
+        std.sys.Fs.make_dir_all(path)?
+    } catch { std.sys.IoError { .. } => fail Problem { msg: "can't create the folder \"$path\"" } }
+}
+
+priv fn root_of(config: str) -> str { std.path.parent(config) ?? "." }
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    while n < width { out.push(" "); n += 1 }
+    out
+}
+
+priv fn show_traits(plan: Plan) needs { std.sys.Stdio } fails { Problem } {
+    let counts = tally(plan.deck, plan.tokens)
+    let out = "${plan.cfg.name}: ${plan.cfg.size} tokens, seed \"${plan.cfg.seed}\"\n"
+    for layer in 0..plan.deck.labels.len() {
+        out.push("\n${plan.deck.labels[layer]}\n")
+        for i in ranked(plan.deck, counts, layer) {
+            out.push("  ${pad(plan.deck.choices[i].name, 24)} ${pad("${counts[i]}", 7)} ${percent(counts[i], plan.cfg.size)}%\n")
+        }
+    }
+    if !plan.cfg.ones.is_empty() {
+        out.push("\nOne of ones\n")
+        for slot in 0..plan.tokens.len() {
+            if plan.tokens[slot].one is .Some(i) { out.push("  ${pad(plan.cfg.ones[i].name, 24)} #${plan.cfg.start_id + slot}\n") }
+        }
+    }
+    say(out)?
+}
+
+priv fn one_path(plan: Plan, root: str, i: u64) -> str { std.path.join(root, plan.cfg.ones[i].file) }
+
+/// Every one of one must be a PNG that opens, so a bad file fails before any drawing starts.
+priv fn check_ones(plan: Plan, root: str) needs { std.sys.Fs } fails { Problem } {
+    for i in 0..plan.cfg.ones.len() {
+        let path = one_path(plan, root, i)
+        if !is_png(path) { fail Problem { msg: "\"$path\" must be a PNG" } }
+        let _ = read_image(path)?
+    }
+}
+
+priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Problem } {
+    let dir = std.path.join(build, "json")
+    fresh_dir(dir)?
+    let all = std.bytes.Bytes.new()
+    all.push_str("[\n")
+    for slot in 0..plan.tokens.len() {
+        let json = token_json(plan, slot)
+        if slot > 0 { all.push_str(",\n") }
+        all.push_bytes(json)
+        save(std.path.join(dir, "${plan.cfg.start_id + slot}.json"), std.bytes.Bytes.into_vec(move json))?
+    }
+    all.push_str("]\n")
+    save(std.path.join(dir, "_metadata.json"), std.bytes.Bytes.into_vec(move all))?
+}
+
+priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    let timer = std.time.Timer.start()
+    let root = root_of(config)
+    let plan = read_plan(config)?
+    let art = read_art(plan)?
+    check_ones(plan, root)?
+    let build = std.path.join(root, "build")
+    let images = std.path.join(build, "images")
+    fresh_dir(images)?
+    // Until this run finishes, `metadata` must not trust what is in the folder.
+    save(std.path.join(build, "deal.txt"), [])?
+    let hashes = std.bytes.Bytes.new()
+    let total = plan.tokens.len()
+    let step = std.tasks.Tasks.width() * 16
+    let from: u64 = 0
+    while from < total {
+        let to = std.num.min(from + step, total)
+        let prints = print_run(art, plan.tokens, from, to)
+        for k in 0..prints.len() {
+            let slot = from + k
+            let file = "${plan.cfg.start_id + slot}.png"
+            let path = std.path.join(images, file)
+            if plan.tokens[slot].one is .Some(i) {
+                let source = one_path(plan, root, i)
+                let bytes = std.sys.Fs.read(source) catch {
+                    std.sys.IoError { .. } => fail Problem { msg: "can't read \"$source\" for the one of one \"${plan.cfg.ones[i].name}\"" },
+                }
+                hashes.push_str("${std.enc.hex_str(std.crypto.sha256(bytes))}  images/$file\n")
+                save(path, bytes)?
+                continue
+            }
+            let .Some(p) = prints.get_view(k) ?? .None else { fail Problem { msg: "couldn't encode token ${plan.cfg.start_id + slot}" } }
+            hashes.push_str("${p.sha256}  images/$file\n")
+            save(path, p.png)?
+        }
+        from = to
+    }
+    let provenance = std.enc.hex_str(std.crypto.sha256(hashes))
+    save(std.path.join(build, "hashes.txt"), std.bytes.Bytes.into_vec(move hashes))?
+    save(std.path.join(build, "provenance.txt"), std.bytes.of_str("$provenance\n"))?
+    save(std.path.join(build, "rarity.csv"), std.bytes.of_str(rarity_csv(plan)))?
+    write_metadata(plan, build)?
+    save(std.path.join(build, "deal.txt"), std.bytes.of_str("${deal_hash(plan)}\n"))?
+    let ms = timer.elapsed_ms()
+    say("$total tokens in ${ms / 1000}.${ms % 1000 / 100}s\nprovenance $provenance\n")?
+}
+
+priv fn run_metadata(config: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let plan = read_plan(config)?
+    let build = std.path.join(root_of(config), "build")
+    let drawn = std.sys.Fs.read_text(std.path.join(build, "deal.txt")) catch {
+        std.sys.IoError { .. } => fail Problem { msg: "there is no finished build yet. Run the build command first" },
+        std.Malformed { .. } => "",
+    }
+    if drawn.trim() != deal_hash(plan) {
+        fail Problem { msg: "the traits have changed since the images were drawn, so new metadata wouldn't match them. Run the build command again" }
+    }
+    write_metadata(plan, build)?
+    say("${plan.tokens.len()} metadata files now point at ${plan.cfg.image_base}\n")?
+}
+
+priv fn run_preview(config: str, count: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let root = root_of(config)
+    let plan = read_plan(config)?
+    let art = read_art(plan)?
+    let n = std.num.min(count, plan.tokens.len())
+    let cols: u64 = 1
+    while cols * cols < n { cols += 1 }
+    let rows = (n + cols - 1) / cols
+    let cell: u64 = std.num.max(std.num.min(2000 / cols, 400), 60)
+    let cell_h: u64 = std.num.max(cell * art.h.to_u64() / art.w.to_u64(), 1)
+    let side = cell.to_u32()
+    let tall = cell_h.to_u32()
+    let ids: Vec<u64> = []
+    for i in 0..n { ids.push(i) }
+    let ones: Vec<image.Image> = []
+    for o in 0..plan.cfg.ones.len() { ones.push(read_image(one_path(plan, root, o))?) }
+    let tokens = plan.tokens
+    let thumbs: Vec<Option<image.Image>> = std.tasks.par_map(ids.view_of()) { i: u64 =>
+        let small: Option<image.Image> = if tokens[i].one is .Some(o) {
+            try image.resize(ones[o], side, tall)
+        } else {
+            let full = compose(art.w, art.h, art.sprites, tokens[i].picks, art.modes)
+            try image.resize(full, side, tall)
+        }
+        small
+    }
+    let stride = cols * cell * 4
+    let px: Vec<u8> = Vec.filled(stride * rows * cell_h, 0)
+    for i in 0..n {
+        let .Some(t) = thumbs.get_view(i) ?? .None else { fail Problem { msg: "couldn't shrink token ${plan.cfg.start_id + i}" } }
+        for y in 0..cell_h {
+            let to = (i / cols * cell_h + y) * stride + i % cols * cell * 4
+            let row = px.slice_mut(to, to + cell * 4)
+            row.copy_from(t.pixels[y * cell * 4..(y + 1) * cell * 4])
+        }
+    }
+    let sheet = image.Image { w: (cols * cell).to_u32(), h: (rows * cell_h).to_u32(), pixels: move px }
+    let encoded: Option<Vec<u8>> = try image.png_encode(sheet)
+    let .Some(png) = encoded else { fail Problem { msg: "couldn't encode the contact sheet" } }
+    let path = std.path.join(root, "preview.png")
+    save(path, png)?
+    say("drew $n of ${plan.tokens.len()} tokens in $path\n")?
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
+    let a = parse_args(args)?
+    match a.verb {
+        "" | "help" | "--help" => say(USAGE)?,
+        "check" => {
+            let plan = read_plan(a.config)?
+            let _ = read_art(plan)?
+            check_ones(plan, root_of(a.config))?
+            show_traits(plan)?
+        },
+        "preview" => run_preview(a.config, a.count)?,
+        "build" => run_build(a.config)?,
+        "metadata" => run_metadata(a.config)?,
+        _ => fail Problem { msg: "there is no \"${a.verb}\" command. Use check, preview, build or metadata" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            Problem { msg } => {
+                std.sys.Stdio.eprintln("bloodlips: $msg")
+                1
+            },
+        }
+    }
+}

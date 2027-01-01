@@ -1,0 +1,218 @@
+namespace bloodlips
+
+pub const UNSET: u64 = 0xffff_ffff_ffff_ffff
+priv const MAX_TRIES: u64 = 20_000
+
+/// One PNG in a layer folder.
+@derive(Eq, Show)
+pub struct Choice {
+    layer: u64,
+    name: str,
+    weight: u64,
+    path: str,
+}
+
+/// Every choice in one flat list; a layer owns the run `first[i]..first[i + 1]`.
+pub struct Deck {
+    choices: Vec<Choice>,
+    first: Vec<u64>,
+    labels: Vec<str>,
+    unique: Vec<bool>,
+}
+
+/// What one token turned out to be: a choice per layer, or a one of one.
+@derive(Eq, Show)
+pub struct Token {
+    picks: Vec<u64>,
+    one: Option<u64>,
+}
+
+/// `Halo#5.png` is `Halo` with weight 5. No `#` means weight 1, as in HashLips.
+pub fn parse_file_name(file: str) -> (str, u64) fails { Problem } {
+    let stem: str = file[0..file.len() - 4]
+    let cut: Option<u64> = .None
+    for i in 0..stem.len() { if stem.byte(i) == '#' { cut = .Some(i) } }
+    let .Some(at) = cut else { return (stem.clone(), 1) }
+    let digits: str = stem[at + 1..stem.len()]
+    let parsed: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(weight) = parsed else {
+        fail Problem { msg: "\"$file\": the weight after # must be a whole number, like Halo#5.png" }
+    }
+    (stem[0..at].clone(), weight)
+}
+
+/// The position of `Layer/Name` in the deck.
+pub fn Deck.find(d: Deck, full: str) -> u64 fails { Problem } {
+    for layer in 0..d.labels.len() {
+        let prefix = "${d.labels[layer]}/"
+        if !full.starts_with(prefix) { continue }
+        let wanted: str = full[prefix.len()..full.len()]
+        let names: Vec<str> = []
+        for i in d.first[layer]..d.first[layer + 1] {
+            if d.choices[i].name == wanted { return i }
+            names.push(d.choices[i].name.clone())
+        }
+        fail Problem { msg: "there is no trait \"$full\". ${d.labels[layer]} has: ${std.text.join(names, ", ")}" }
+    }
+    fail Problem { msg: "\"$full\" doesn't match a layer. Write it as Layer/Name, with one of: ${std.text.join(d.labels, ", ")}" }
+}
+
+/// How many different tokens the unique layers allow, ignoring rules. Stops counting at `cap`.
+pub fn Deck.combinations(d: Deck, cap: u64) -> u64 {
+    let total: u64 = 1
+    for layer in 0..d.labels.len() {
+        if !d.unique[layer] { continue }
+        let n: u64 = 0
+        for i in d.first[layer]..d.first[layer + 1] { if d.choices[i].weight > 0 { n += 1 } }
+        if n > 0 && total > cap / n { return cap }
+        total *= n
+    }
+    total
+}
+
+/// Which pairs of choices can't share a token.
+priv struct Rules {
+    n: u64,
+    bad: Vec<bool>,
+}
+
+priv fn Rules.allows(r: Rules, picks: Vec<u64>, candidate: u64) -> bool {
+    for p in picks { if p != UNSET && r.bad[p * r.n + candidate] { return false } }
+    true
+}
+
+priv fn build_rules(d: Deck, forbids: Vec<Forbid>) -> Rules fails { Problem } {
+    let n = d.choices.len()
+    let bad: Vec<bool> = Vec.filled(n * n, false)
+    for f in forbids {
+        let a = d.find(f.subject)?
+        for o in f.others {
+            let b = d.find(o)?
+            if d.choices[a].layer == d.choices[b].layer {
+                fail Problem { msg: "\"${f.subject}\" and \"$o\" are in the same layer, so they can never meet. Remove that [[forbid]]" }
+            }
+            bad[a * n + b] = true
+            bad[b * n + a] = true
+        }
+    }
+    Rules { n, bad: move bad }
+}
+
+/// A weighted pick from one layer, or `None` when the rules leave nothing.
+priv fn pick(d: Deck, rules: Rules, fixed: Vec<bool>, picks: Vec<u64>, layer: u64, mut rng: Rng) -> Option<u64> {
+    let total: u64 = 0
+    for i in d.first[layer]..d.first[layer + 1] {
+        if !fixed[i] && rules.allows(picks, i) { total += d.choices[i].weight }
+    }
+    if total == 0 { return .None }
+    let roll = rng.below(total)
+    for i in d.first[layer]..d.first[layer + 1] {
+        if fixed[i] || !rules.allows(picks, i) { continue }
+        let w = d.choices[i].weight
+        if roll < w { return .Some(i) }
+        roll -= w
+    }
+    .None
+}
+
+priv fn dna(d: Deck, picks: Vec<u64>) -> str {
+    let out = ""
+    for layer in 0..picks.len() { if d.unique[layer] { out.push("${picks[layer]}.") } }
+    out
+}
+
+priv fn place_ones(cfg: Config, mut tokens: Vec<Token>, mut rng: Rng) fails { Problem } {
+    if cfg.ones.len() > cfg.size { fail Problem { msg: "there are more one of ones than tokens" } }
+    for i in 0..cfg.ones.len() {
+        let .Some(id) = cfg.ones[i].id else { continue }
+        if id < cfg.start_id || id - cfg.start_id >= cfg.size {
+            fail Problem { msg: "one of one \"${cfg.ones[i].name}\" wants id $id, which is outside the collection" }
+        }
+        let slot = id - cfg.start_id
+        if tokens[slot].one is .Some(_) { fail Problem { msg: "two one of ones both want id $id" } }
+        tokens[slot].one = .Some(i)
+    }
+    for i in 0..cfg.ones.len() {
+        if cfg.ones[i].id is .Some(_) { continue }
+        let slot = rng.below(cfg.size)
+        while tokens[slot].one is .Some(_) { slot = rng.below(cfg.size) }
+        tokens[slot].one = .Some(i)
+    }
+}
+
+/// Hand out the traits with exact counts first, each to randomly chosen tokens that can take it.
+priv fn place_exacts(cfg: Config, d: Deck, rules: Rules, mut fixed: Vec<bool>, mut tokens: Vec<Token>, mut rng: Rng) fails { Problem } {
+    for e in cfg.exacts {
+        let id = d.find(e.subject)?
+        if fixed[id] { fail Problem { msg: "\"${e.subject}\" has two [[exact]] counts" } }
+        fixed[id] = true
+        let layer = d.choices[id].layer
+        let order: Vec<u64> = []
+        for t in 0..tokens.len() { order.push(t) }
+        rng.shuffle(mut order)
+        let left = e.count
+        for t in order {
+            if left == 0 { break }
+            if tokens[t].one is .Some(_) { continue }
+            if tokens[t].picks[layer] != UNSET || !rules.allows(tokens[t].picks, id) { continue }
+            tokens[t].picks[layer] = id
+            left -= 1
+        }
+        if left > 0 {
+            fail Problem { msg: "can't fit ${e.count} of \"${e.subject}\": the size, the rules and the other exact counts leave room for ${e.count - left}" }
+        }
+    }
+}
+
+/// Deal the whole collection. The same config and folders always give the same result.
+pub fn deal(cfg: Config, d: Deck) -> Vec<Token> fails { Problem } {
+    let rng = Rng.from_text(cfg.seed)
+    let rules = build_rules(d, cfg.forbids)?
+    let layers = d.labels.len()
+    let tokens: Vec<Token> = []
+    for _ in 0..cfg.size { tokens.push(Token { picks: Vec.filled(layers, UNSET), one: .None }) }
+    place_ones(cfg, mut tokens, mut rng)?
+    let fixed: Vec<bool> = Vec.filled(d.choices.len(), false)
+    place_exacts(cfg, d, rules, mut fixed, mut tokens, mut rng)?
+    let ordinary = cfg.size - cfg.ones.len()
+    let possible = d.combinations(ordinary)
+    if possible < ordinary {
+        fail Problem { msg: "these layers only make $possible different tokens, and the collection needs $ordinary. Add traits or lower size" }
+    }
+    let seen: Set<str> = Set.new()
+    for t in 0..tokens.len() {
+        if tokens[t].one is .Some(_) { continue }
+        let tries: u64 = 0
+        loop {
+            tries += 1
+            if tries > MAX_TRIES {
+                fail Problem { msg: "couldn't find a new combination for token ${cfg.start_id + t} in $MAX_TRIES tries. The rules, exact counts and weights leave too few unique tokens: add traits, loosen a rule or lower size" }
+            }
+            let picks = tokens[t].picks.clone()
+            let stuck = false
+            for layer in 0..layers {
+                if picks[layer] != UNSET { continue }
+                let .Some(id) = pick(d, rules, fixed, picks, layer, mut rng) else {
+                    stuck = true
+                    break
+                }
+                picks[layer] = id
+            }
+            if stuck { continue }
+            if !seen.insert(dna(d, picks)) { continue }
+            tokens[t].picks = move picks
+            break
+        }
+    }
+    tokens
+}
+
+/// How many tokens carry each choice.
+pub fn tally(d: Deck, tokens: Vec<Token>) -> Vec<u64> {
+    let counts: Vec<u64> = Vec.filled(d.choices.len(), 0)
+    for t in tokens {
+        if t.one is .Some(_) { continue }
+        for id in t.picks { counts[id] += 1 }
+    }
+    counts
+}

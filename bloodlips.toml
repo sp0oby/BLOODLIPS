@@ -1,0 +1,50 @@
+# Test layers, so you can see how everything works. Swap in your own art and edit this to match.
+
+name = "Test Print"
+description = "Placeholder art. Replace me."
+size = 100
+seed = "test print"            # the same seed always deals the same collection
+start_id = 1
+image_base = "ipfs://REPLACE_ME"  # set this after uploading, then run the metadata command
+
+# Layers, back to front. Each folder in layers/ holds one PNG per trait, and the number after #
+# is its weight: "Circle#30.png" is twice as likely as a "#15" in the same folder.
+
+[[layer]]
+folder = "Paper"
+unique = false                 # two tokens that differ only here count as duplicates
+
+[[layer]]
+folder = "Cyan"
+blend = "multiply"             # normal, multiply, screen or overlay
+
+[[layer]]
+folder = "Magenta"
+blend = "multiply"
+
+[[layer]]
+folder = "Yellow"
+blend = "multiply"
+
+[[layer]]
+folder = "Key"
+
+# Traits that never meet.
+
+[[forbid]]                     # a grid on graph paper is hard to read
+trait = "Paper/Graph"
+with = ["Key/Grid", "Key/Lines"]
+
+# Traits with an exact count. Their weight is ignored.
+
+[[exact]]
+trait = "Key/Registration"
+count = 3
+
+# Finished images that take a token each. Without an id, the spot is random.
+
+[[one_of_one]]
+file = "one-of-ones/color-bars.png"
+name = "Color Bars"
+id = 8
+traits = { "Key" = "Color Bars" }

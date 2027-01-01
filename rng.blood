@@ -1,0 +1,46 @@
+namespace bloodlips
+
+/// The random stream behind a collection. It lives here, not in `std.rand`, so a seed keeps
+/// dealing the same collection even if the standard library changes its generator.
+pub struct Rng {
+    state: u64,
+}
+
+/// Any text is a seed. The first eight bytes of its SHA-256 start the stream.
+pub fn Rng.from_text(seed: str) -> Rng {
+    let digest = std.crypto.sha256(std.bytes.of_str(seed))
+    let state: u64 = 0
+    for i in 0..8u64 { state = (state << 8) | digest[i].to_u64() }
+    Rng { state }
+}
+
+/// SplitMix64.
+@overflow(wrap)
+pub fn Rng.next(mut r: Rng) -> u64 {
+    r.state += 0x9e3779b97f4a7c15
+    let z = r.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    z ^ (z >> 31)
+}
+
+/// Uniform in `0..n`. Draws past the last whole multiple of `n` are thrown away, so no value is
+/// favoured.
+pub fn Rng.below(mut r: Rng, n: u64) -> u64 requires n > 0 {
+    let limit = std.u64.MAX - std.u64.MAX % n
+    let v = r.next()
+    while v >= limit { v = r.next() }
+    v % n
+}
+
+/// Fisher-Yates.
+pub fn Rng.shuffle(mut r: Rng, mut xs: Vec<u64>) {
+    let i = xs.len()
+    while i > 1 {
+        let j = r.below(i)
+        i -= 1
+        let held = xs[i]
+        xs[i] = xs[j]
+        xs[j] = held
+    }
+}

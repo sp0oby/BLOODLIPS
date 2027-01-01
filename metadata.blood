@@ -1,0 +1,101 @@
+namespace bloodlips
+
+/// `n` of `total` as a percentage with two decimals, rounded.
+pub fn percent(n: u64, total: u64) -> str {
+    if total == 0 { return "0.00" }
+    let hundredths = (n * 10_000 + total / 2) / total
+    let rest = hundredths % 100
+    let pad = if rest < 10 { "0" } else { "" }
+    "${hundredths / 100}.$pad$rest"
+}
+
+priv fn member(mut out: std.bytes.Bytes, key: str, value: str) {
+    out.push_str("  ")
+    std.json.push_str(mut out, key)
+    out.push_str(": ")
+    std.json.push_str(mut out, value)
+    out.push_str(",\n")
+}
+
+pub fn attributes_of(plan: Plan, slot: u64) -> Vec<Attribute> {
+    let out: Vec<Attribute> = []
+    if plan.tokens[slot].one is .Some(i) {
+        for a in plan.cfg.ones[i].attributes { out.push(Attribute { label: a.label.clone(), value: a.value.clone() }) }
+        return out
+    }
+    for id in plan.tokens[slot].picks {
+        let c = plan.deck.choices.get_view(id)
+        if c is .Some(choice) {
+            out.push(Attribute { label: plan.deck.labels[choice.layer].clone(), value: choice.name.clone() })
+        }
+    }
+    out
+}
+
+/// One token's ERC-721 metadata.
+pub fn token_json(plan: Plan, slot: u64) -> std.bytes.Bytes {
+    let id = plan.cfg.start_id + slot
+    let name = if plan.tokens[slot].one is .Some(i) { plan.cfg.ones[i].name.clone() } else { "${plan.cfg.name} #$id" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    member(mut out, "name", name)
+    member(mut out, "description", plan.cfg.description)
+    member(mut out, "image", "${plan.cfg.image_base}/$id.png")
+    if !plan.cfg.external_url.is_empty() { member(mut out, "external_url", plan.cfg.external_url) }
+    out.push_str("  \"attributes\": [")
+    let attributes = attributes_of(plan, slot)
+    for i in 0..attributes.len() {
+        out.push_str(if i == 0 { "\n" } else { ",\n" })
+        out.push_str("    { \"trait_type\": ")
+        std.json.push_str(mut out, attributes[i].label)
+        out.push_str(", \"value\": ")
+        std.json.push_str(mut out, attributes[i].value)
+        out.push_str(" }")
+    }
+    out.push_str(if attributes.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" })
+    out
+}
+
+/// A fingerprint of who got what. It ignores everything `metadata` may change, such as the image
+/// address, so it shows whether rewritten metadata still belongs to the drawn images.
+pub fn deal_hash(plan: Plan) -> str {
+    let h = std.crypto.Sha256.new()
+    for slot in 0..plan.tokens.len() {
+        h.update(std.bytes.of_str("${plan.cfg.start_id + slot}\n"))
+        for a in attributes_of(plan, slot) {
+            h.update(std.bytes.of_str("${a.label.len()}:${a.label}=${a.value.len()}:${a.value}\n"))
+        }
+    }
+    std.enc.hex_str(h.finish())
+}
+
+priv fn csv_field(s: str) -> str {
+    if s.contains(",") || s.contains("\"") || s.contains("\n") { "\"${s.replace("\"", "\"\"")}\"" } else { s.clone() }
+}
+
+/// Trait counts, most common first within each layer.
+pub fn rarity_csv(plan: Plan) -> str {
+    let counts = tally(plan.deck, plan.tokens)
+    let out = "trait,value,count,percent\n"
+    for layer in 0..plan.deck.labels.len() {
+        for i in ranked(plan.deck, counts, layer) {
+            out.push("${csv_field(plan.deck.labels[layer])},${csv_field(plan.deck.choices[i].name)},${counts[i]},${percent(counts[i], plan.cfg.size)}\n")
+        }
+    }
+    out
+}
+
+pub fn ranked(d: Deck, counts: Vec<u64>, layer: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in d.first[layer]..d.first[layer + 1] { ids.push(i) }
+    for i in 1..ids.len() {
+        let j = i
+        while j > 0 && counts[ids[j]] > counts[ids[j - 1]] {
+            let held = ids[j]
+            ids[j] = ids[j - 1]
+            ids[j - 1] = held
+            j -= 1
+        }
+    }
+    ids
+}

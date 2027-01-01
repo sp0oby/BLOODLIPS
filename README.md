@@ -1,0 +1,194 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
+  <img alt="" src="docs/logo.svg" width="260">
+</picture>
+
+<img alt="BloodLips" src="docs/bloodlips.svg" width="440">
+
+**HashLips, but in [Blood](https://github.com/anomalyco/blood). Layered PNGs in, NFT collection out.**
+
+[Quick start](#quick-start) · [Use your own art](#use-your-own-art) · [Rules](#rules) · [Coming from HashLips](#coming-from-hashlips) · [Benchmarks](#benchmarks)
+
+</div>
+
+> [!WARNING]
+> **BloodLips is early (`0.1.0`) and will change, with no backward compatibility before `1.0`.**
+> It targets Blood `0.0.30`, which is pre-alpha.
+
+Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
+
+![18 tokens made from the test layers](docs/sample.png)
+
+## What's inside
+
+- **HashLips-style layers.** One folder per layer, one PNG per trait, and the weight in the file name: `Halo#5.png`.
+- **Trait rules.** Keep two traits apart, set exact counts and reserve one of ones.
+- **Blending.** Normal, multiply, screen and overlay, with opacity per layer.
+- **Instant contact sheet.** See up to 400 tokens in one image before you draw the full set.
+- **Provenance anyone can check.** Every image is hashed, and `sha256sum` is all it takes to verify.
+- **Errors you can act on.** Misspell a trait and it lists the ones that exist.
+- **No keys.** It never touches a wallet, a private key or the network.
+
+## Quick start
+
+1. Install Clang and Blood `0.0.30`:
+
+   ```sh
+   curl -fsSL https://blood-lang.org/install.sh | sh
+   export PATH="$HOME/.blood/bin:$PATH"
+   ```
+
+2. Fork this repo, clone your fork, and draw the test collection:
+
+   ```sh
+   git clone https://github.com/YOUR_NAME/BLOODLIPS
+   cd BLOODLIPS
+   blood run -- preview    # draw a contact sheet: preview.png
+   blood run -- build      # draw everything into build/
+   ```
+
+The first run takes longer because it compiles.
+
+| Output | |
+| --- | --- |
+| `build/images/1.png` | The art |
+| `build/json/1.json` | ERC-721 metadata, one file per token |
+| `build/json/_metadata.json` | All the metadata in one file |
+| `build/rarity.csv` | How often each trait came up |
+| `build/hashes.txt` | SHA-256 of every image |
+| `build/provenance.txt` | SHA-256 of `hashes.txt` |
+
+Each `build` replaces the last one, so copy `build/` somewhere safe if you want to keep it.
+
+## Use your own art
+
+1. Replace the folders in `layers/`. Every PNG must be the same size.
+2. Put the weight in each file name. Without a number, the weight is 1. For "nothing here", add an empty PNG such as `None#50.png`.
+3. List the layers in [`bloodlips.toml`](bloodlips.toml), back to front.
+4. Run `blood run -- check` to see how the traits fall without drawing anything.
+
+```toml
+name = "My Collection"
+size = 10000
+seed = "anything you like"
+
+[[layer]]
+folder = "Background"
+
+[[layer]]
+folder = "Shadow"
+blend = "multiply"
+opacity = 60
+```
+
+<details>
+<summary><b>Every setting</b></summary>
+
+| Collection | Default | |
+| --- | --- | --- |
+| `name`, `size`, `seed` | required | Tokens are named `name #id` |
+| `description`, `external_url` | empty | Copied to every token |
+| `start_id` | `1` | |
+| `image_base` | `ipfs://REPLACE_ME` | Goes before `/1.png` in the metadata |
+| `layers_dir` | `layers` | |
+
+| `[[layer]]` | Default | |
+| --- | --- | --- |
+| `folder` | required | |
+| `trait` | the folder name | The trait type shown on marketplaces |
+| `blend` | `"normal"` | Or `"multiply"`, `"screen"`, `"overlay"` |
+| `opacity` | `100` | Percent |
+| `unique` | `true` | With `false`, tokens that differ only in this layer count as duplicates |
+
+</details>
+
+## Rules
+
+Name traits as `Layer/Name`, without the weight.
+
+```toml
+[[forbid]]                  # never on the same token
+trait = "Paper/Graph"
+with = ["Key/Grid", "Key/Lines"]
+
+[[exact]]                   # exactly this many, whatever the weight says
+trait = "Key/Registration"
+count = 3
+
+[[one_of_one]]              # a finished PNG that takes one token
+file = "one-of-ones/color-bars.png"
+name = "Color Bars"
+id = 8                      # optional: random without it
+traits = { "Key" = "Color Bars" }
+```
+
+Weights are odds, not quotas, so a 10% trait lands near 10%. Rules shift the odds too. Use `[[exact]]` where the number matters. If the rules can't all be met, BloodLips says what doesn't fit and stops before drawing.
+
+## Launch
+
+1. Run `blood run -- build` and upload `build/images` to IPFS.
+2. Set `image_base` to the folder's address, such as `ipfs://bafy...`.
+3. Run `blood run -- metadata`. It rewrites the JSON without redrawing, and refuses if the traits no longer match the images.
+4. Upload `build/json`. The files end in `.json`, so your contract's `tokenURI` has to add that.
+
+Publish the hash in `provenance.txt` before the mint and `hashes.txt` after it. Then anyone can check that no image was swapped:
+
+```sh
+cd build
+sha256sum -c hashes.txt
+sha256sum hashes.txt
+```
+
+> [!IMPORTANT]
+> Keep the seed private until the mint is over. With the seed, the config and the art, anyone can work out which token gets what. Stay on one Blood version until then too, because PNG bytes can change between versions.
+
+## Coming from HashLips
+
+| | HashLips | BloodLips |
+| --- | --- | --- |
+| Layers | `layers/Eyes/Red#5.png` | The same |
+| Config | `src/config.js` | `bloodlips.toml` |
+| Generate | `node index.js` | `blood run -- build` |
+| Output | `build/images`, `build/json` | The same |
+| Leave a layer out of uniqueness | `bypassDNA: true` | `unique = false` |
+
+## Benchmarks
+
+100 tokens at 1024 x 1024 from the included test layers, on a 2-core Linux cloud machine:
+
+| | Time |
+| --- | --- |
+| BloodLips, compiled with `--release` | 1.6 s |
+| BloodLips, `blood run` | 7 s |
+| HashLips 1.1.1 on Node 22 | 9 to 11 s |
+
+BloodLips uses every core and HashLips uses one. HashLips ran with `canvas` 3, because the older version it asks for wouldn't install there. Run your own art before you quote a number.
+
+For a big collection, compile it once and use that:
+
+```sh
+blood build --release -o bloodlips
+./bloodlips build
+```
+
+## Test
+
+```sh
+blood test
+```
+
+The tests cover the rules, the seed, the blending math and the config errors.
+
+## Credits
+
+- **[Blood](https://github.com/anomalyco/blood)** by Anomaly (MIT). BloodLips depends on its `image` and `toml` packages.
+- **[HashLips Art Engine](https://github.com/HashLips/hashlips_art_engine)**, for the folder and file name layout. No code is copied from it.
+- The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts) (SIL Open Font License).
+
+No code is copied from other Blood projects.
+
+## License
+
+[MIT](LICENSE), including the test layers. Not affiliated with HashLips or Anomaly.
