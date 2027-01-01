@@ -19,6 +19,10 @@
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
 
+![Five layers, and the piece they make together](docs/layers.png)
+
+Every combination comes out different. These are the first 18 from the test layers:
+
 ![18 tokens made from the test layers](docs/sample.png)
 
 ## What's inside
@@ -204,6 +208,8 @@ From a folder of art to a live mint:
 
 6. **Open the mint.** BloodMint is the page for it. After someone mints, it shows them the piece they got.
 7. **Add the gallery.** Once the art is revealed, copy `build/gallery.json` into BloodMint. People can then filter the collection by trait and sort it by rarity. Not before the reveal: it says which piece is which.
+
+   ![BloodMint's gallery, with a filter for each trait](docs/gallery.png)
 
 If you change a trait or the seed after step 1, `metadata` notices that the images no longer match and stops.
 
