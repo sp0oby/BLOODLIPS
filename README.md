@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.3.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
@@ -29,6 +29,7 @@ Put your layers in folders, set the odds, and get a finished collection: images,
 - **Instant contact sheet.** See up to 400 tokens in one image before you draw the full set.
 - **Provenance anyone can check.** Every image is hashed, and `sha256sum` is all it takes to verify.
 - **Errors you can act on.** Misspell a trait and it lists the ones that exist.
+- **Everything marketplaces read.** Traits, numbers, video or 3D, background color, and a file for the collection itself.
 - **Ready for IPFS.** Paste the address of your uploaded images and it finishes the metadata, then tells you what to run next.
 - **No keys.** It never touches a wallet, a private key or the network.
 
@@ -63,6 +64,7 @@ The first run takes longer because it compiles.
 | `build/images/1.png` | The art |
 | `build/json/1.json` | ERC-721 metadata, one file per token |
 | `build/json/_metadata.json` | All the metadata in one file |
+| `build/json/collection.json` | Your collection's name, picture and links, for marketplaces |
 | `build/rarity.csv` | How often each trait came up |
 | `build/hashes.txt` | SHA-256 of every image |
 | `build/provenance.txt` | SHA-256 of `hashes.txt` |
@@ -100,6 +102,8 @@ opacity = 60
 | `start_id` | `1` | |
 | `image_base` | `ipfs://REPLACE_ME` | Goes before `/1.png` in the metadata. `blood run -- metadata ADDRESS` sets it for you |
 | `layers_dir` | `layers` | |
+| `background_color` | empty | Six hex digits, such as `"ffffff"` |
+| `animation` | empty | A video, sound or 3D model per token: `"ipfs://CID/{id}.mp4"`. You make and upload the files |
 
 | `[[layer]]` | Default | |
 | --- | --- | --- |
@@ -110,6 +114,24 @@ opacity = 60
 | `unique` | `true` | With `false`, tokens that differ only in this layer count as duplicates |
 
 </details>
+
+## More for marketplaces
+
+```toml
+[[stat]]                    # a number every token rolls for itself
+name = "Ink"
+from = 1
+to = 100
+display = "number"          # or "boost_number", "boost_percentage", "date"
+
+[collection]                # the collection's own page
+image = "art/logo.png"      # without one, it uses your first token
+banner = "art/banner.png"
+```
+
+Stats come from the seed but don't change who gets which traits. The collection's pictures are copied into `build/images`, so they go up with the rest. A one of one can have its own `animation`.
+
+Marketplaces like big images. OpenSea suggests at least 3000 x 3000 pixels.
 
 ## Rules
 
@@ -147,7 +169,7 @@ From a folder of art to a live mint:
 
    The bare CID or a gateway link works too. So does a plain `https://` address, if you host the images yourself.
 
-4. **Upload the metadata.** Put the folder `build/json` on IPFS the same way. You get a second CID.
+4. **Upload the metadata.** Put the folder `build/json` on IPFS the same way. You get a second CID. Leave everything in the folder: `collection.json` tells marketplaces about your collection.
 5. **Tell your contract.** With the contract in [BloodMint](https://github.com/sp0oby/BLOODMINT):
 
    ```sh
@@ -219,6 +241,13 @@ The tests cover the rules, the seed, the blending math and the config errors.
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.3.0**
+
+- `[[stat]]` adds number traits, with every style OpenSea has.
+- `animation` and `background_color`.
+- `collection.json`, with an optional picture and banner from `[collection]`.
+- Existing collections deal exactly the same as before.
 
 **0.2.0**
 

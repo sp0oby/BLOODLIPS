@@ -32,6 +32,36 @@ pub fn attributes_of(plan: Plan, slot: u64) -> Vec<Attribute> {
     out
 }
 
+/// A token's roll for one stat. It has its own stream, so adding a stat doesn't change who gets which traits.
+pub fn roll(cfg: Config, s: Stat, id: u64) -> u64 {
+    let r = Rng.from_text("${cfg.seed}\nstat ${s.label}\n$id")
+    s.from + r.below(s.to - s.from + 1)
+}
+
+/// `folder/file.ext` as it's named next to the tokens' images.
+pub fn collection_file(name: str, source: str) -> str {
+    let dot: Option<u64> = .None
+    for i in 0..source.len() { if source.byte(i) == '.' { dot = .Some(i) } }
+    let .Some(at) = dot else { return name.clone() }
+    "$name${std.text.ascii_lower_str(source[at..source.len()].clone())}"
+}
+
+/// The collection's own details (ERC-7572), for the contract's `contractURI`.
+pub fn collection_json(plan: Plan) -> std.bytes.Bytes {
+    let cfg = plan.cfg
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\n")
+    member(mut out, "name", cfg.name)
+    member(mut out, "description", cfg.description)
+    if !cfg.external_url.is_empty() { member(mut out, "external_link", cfg.external_url) }
+    if !cfg.collection_banner.is_empty() { member(mut out, "banner_image", "${cfg.image_base}/${collection_file("banner", cfg.collection_banner)}") }
+    let image = if cfg.collection_image.is_empty() { "${cfg.start_id}.png" } else { collection_file("collection", cfg.collection_image) }
+    out.push_str("  \"image\": ")
+    std.json.push_str(mut out, "${cfg.image_base}/$image")
+    out.push_str("\n}\n")
+    out
+}
+
 /// One token's ERC-721 metadata.
 pub fn token_json(plan: Plan, slot: u64) -> std.bytes.Bytes {
     let id = plan.cfg.start_id + slot
@@ -42,6 +72,10 @@ pub fn token_json(plan: Plan, slot: u64) -> std.bytes.Bytes {
     member(mut out, "description", plan.cfg.description)
     member(mut out, "image", "${plan.cfg.image_base}/$id.png")
     if !plan.cfg.external_url.is_empty() { member(mut out, "external_url", plan.cfg.external_url) }
+    let animation = plan.cfg.animation.replace("{id}", "$id")
+    if plan.tokens[slot].one is .Some(i) { if !plan.cfg.ones[i].animation.is_empty() { animation = plan.cfg.ones[i].animation.clone() } }
+    if !animation.is_empty() { member(mut out, "animation_url", animation) }
+    if !plan.cfg.background_color.is_empty() { member(mut out, "background_color", plan.cfg.background_color) }
     out.push_str("  \"attributes\": [")
     let attributes = attributes_of(plan, slot)
     for i in 0..attributes.len() {
@@ -52,7 +86,14 @@ pub fn token_json(plan: Plan, slot: u64) -> std.bytes.Bytes {
         std.json.push_str(mut out, attributes[i].value)
         out.push_str(" }")
     }
-    out.push_str(if attributes.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" })
+    for i in 0..plan.cfg.stats.len() {
+        let s = plan.cfg.stats[i].clone()
+        out.push_str(if i == 0 && attributes.is_empty() { "\n" } else { ",\n" })
+        out.push_str("    { \"display_type\": \"${s.display}\", \"trait_type\": ")
+        std.json.push_str(mut out, s.label)
+        out.push_str(", \"value\": ${roll(plan.cfg, s, id)} }")
+    }
+    out.push_str(if attributes.is_empty() && plan.cfg.stats.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" })
     out
 }
 
@@ -65,6 +106,7 @@ pub fn deal_hash(plan: Plan) -> str {
         for a in attributes_of(plan, slot) {
             h.update(std.bytes.of_str("${a.label.len()}:${a.label}=${a.value.len()}:${a.value}\n"))
         }
+        for s in plan.cfg.stats { h.update(std.bytes.of_str("${s.label.len()}:${s.label}=${roll(plan.cfg, s, plan.cfg.start_id + slot)}\n")) }
     }
     std.enc.hex_str(h.finish())
 }

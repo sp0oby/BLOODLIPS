@@ -122,3 +122,75 @@ test "setting the image address leaves the rest of the config alone" {
     assert with_image_base(text, "ipfs://NEW") == .Some("name = \"A\"\nimage_base = \"ipfs://NEW\"\n[[layer]]\nfolder = \"image_base\"\n")
     assert with_image_base("name = \"A\"\n[[layer]]\n", "x") == .Some("name = \"A\"\nimage_base = \"x\"\n\n[[layer]]\n")
 }
+
+priv fn plan_with(extra: str) -> Plan fails { Problem } {
+    let cfg = sample_config(extra)?
+    let d = sample_deck()
+    Plan { tokens: deal(cfg, d)?, cfg, deck: d }
+}
+
+priv fn json_of(b: std.bytes.Bytes) -> std.json.Value {
+    let v: Option<std.json.Value> = try std.json.Value.parse_bytes(b)
+    v ?? std.json.Value.from_u64(0)
+}
+
+priv fn field(v: std.json.Value, key: str) -> str { let f = v.get_view(key); if f is .Some(x) { x.as_str() ?? "not text" } else { "missing" } }
+
+test "every marketplace field lands in valid JSON" {
+    let plan = plan_with("[[stat]]\nname = \"Ink \\\"x\\\"\"\nfrom = 5\nto = 7\ndisplay = \"boost_percentage\"\n[[one_of_one]]\nfile = \"x.png\"\nname = \"X\"\nid = 1\nanimation = \"ipfs://one.glb\"\n")?
+    plan.cfg.background_color = "ffFFff"
+    plan.cfg.animation = "ipfs://vid/{id}.mp4"
+    plan.cfg.image_base = "ipfs://pics"
+    let one = json_of(token_json(plan, 0))
+    let two = json_of(token_json(plan, 1))
+    assert field(one, "animation_url") == "ipfs://one.glb" && field(two, "animation_url") == "ipfs://vid/2.mp4"
+    assert field(two, "background_color") == "ffFFff" && field(two, "image") == "ipfs://pics/2.png"
+    let list = two.get_view("attributes")
+    let .Some(all) = list else { assert false; return }
+    assert all.len() == 4
+    let last = all.at_view(3)
+    let .Some(stat) = last else { assert false; return }
+    assert field(stat, "display_type") == "boost_percentage" && field(stat, "trait_type") == "Ink \"x\""
+    let value = stat.get_view("value")
+    let .Some(n) = value else { assert false; return }
+    assert (n.as_i64() ?? 0) >= 5 && (n.as_i64() ?? 0) <= 7
+    // The one of one has no layer traits, only the number.
+    let few = one.get_view("attributes")
+    let .Some(f) = few else { assert false; return }
+    assert f.len() == 1
+}
+
+test "plain collections keep plain metadata" {
+    let plan = plan_with("")?
+    let v = json_of(token_json(plan, 0))
+    for key in ["animation_url", "background_color", "external_url"] { assert field(v, key) == "missing" }
+}
+
+test "stats don't disturb the deal, and it notices when they change" {
+    let plain = plan_with("")?
+    let with = plan_with("[[stat]]\nname = \"Ink\"\nto = 100\n")?
+    assert plain.tokens == with.tokens
+    assert deal_hash(plain) != deal_hash(with)
+    let seen: Set<str> = Set.new()
+    for id in 0..40u64 { let _ = seen.insert("${roll(with.cfg, with.cfg.stats[0], id)}") }
+    assert seen.len() > 15
+}
+
+test "the collection file" {
+    let plan = plan_with("[collection]\nimage = \"art/Logo.JPG\"\nbanner = \"b.png\"\n")?
+    plan.cfg.image_base = "ipfs://pics"
+    let v = json_of(collection_json(plan))
+    assert field(v, "name") == "T" && field(v, "image") == "ipfs://pics/collection.jpg" && field(v, "banner_image") == "ipfs://pics/banner.png"
+    let bare = json_of(collection_json(plan_with("")?))
+    assert field(bare, "image") == "ipfs://REPLACE_ME/1.png"
+}
+
+test "mistakes in the new settings are explained" {
+    let base = "name = \"T\"\nsize = 1\nseed = \"s\"\n"
+    let layer = "[[layer]]\nfolder = \"A\"\n"
+    assert message_of("${base}background_color = \"red\"\n$layer").contains("six hex digits")
+    assert message_of("$base$layer[[stat]]\nname = \"A\"\nto = 3\n").contains("both called")
+    assert message_of("$base$layer[[stat]]\nname = \"B\"\nfrom = 4\nto = 3\n").contains("at least")
+    assert message_of("$base$layer[[stat]]\nname = \"B\"\nto = 3\ndisplay = \"bar\"\n").contains("boost_percentage")
+    assert message_of("$base$layer[collection]\npicture = \"x\"\n").contains("\"picture\"")
+}

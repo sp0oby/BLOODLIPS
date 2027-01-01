@@ -105,6 +105,20 @@ priv fn check_ones(plan: Plan, root: str) needs { std.sys.Fs } fails { Problem }
         if !is_png(path) { fail Problem { msg: "\"$path\" must be a PNG" } }
         let _ = read_image(path)?
     }
+    let _ = collection_pictures(plan, root)?
+}
+
+/// The collection's own pictures, as the names they'll have next to the tokens' images, and their bytes.
+priv fn collection_pictures(plan: Plan, root: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { Problem } {
+    let out: Vec<(str, Vec<u8>)> = []
+    for pair in [("collection", plan.cfg.collection_image.clone()), ("banner", plan.cfg.collection_banner.clone())] {
+        let (name, source) = pair.clone()
+        if source.is_empty() { continue }
+        let path = std.path.join(root, source)
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Problem { msg: "can't read \"$path\", the $name picture" } }
+        out.push((collection_file(name, source), bytes))
+    }
+    out
 }
 
 priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Problem } {
@@ -120,6 +134,7 @@ priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Prob
     }
     all.push_str("]\n")
     save(std.path.join(dir, "_metadata.json"), std.bytes.Bytes.into_vec(move all))?
+    save(std.path.join(dir, "collection.json"), std.bytes.Bytes.into_vec(collection_json(plan)))?
 }
 
 priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
@@ -131,6 +146,10 @@ priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock,
     let build = std.path.join(root, "build")
     let images = std.path.join(build, "images")
     fresh_dir(images)?
+    for picture in collection_pictures(plan, root)? {
+        let (name, bytes) = picture.clone()
+        save(std.path.join(images, name), bytes)?
+    }
     // Until this run finishes, `metadata` must not trust what is in the folder.
     save(std.path.join(build, "deal.txt"), [])?
     let hashes = std.bytes.Bytes.new()
@@ -225,6 +244,7 @@ priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio 
     }
     let plan = read_plan(config)?
     if plan.cfg.image_base.contains("REPLACE_ME") { fail Problem { msg: "upload build/images first, then run: blood run -- metadata ipfs://THE_FOLDER_CID" } }
+    if plan.cfg.animation.contains("REPLACE_ME") { fail Problem { msg: "animation still says REPLACE_ME. Put the address of your uploaded files there, with {id} where the number goes" } }
     let build = std.path.join(root_of(config), "build")
     let drawn = std.sys.Fs.read_text(std.path.join(build, "deal.txt")) catch {
         std.sys.IoError { .. } => fail Problem { msg: "there is no finished build yet. Run the build command first" },

@@ -7,6 +7,12 @@ seed = "test print"            # the same seed always deals the same collection
 start_id = 1
 image_base = "ipfs://REPLACE_ME"  # set this after uploading, then run the metadata command
 
+# More of what marketplaces can show. Take the # off the ones you want.
+
+# external_url = "https://example.com"
+# background_color = "ffffff"            # behind images that are see-through or not square
+# animation = "ipfs://REPLACE_ME/{id}.mp4"  # a video, sound or 3D model per token, which you make and upload
+
 # Layers, back to front. Each folder in layers/ holds one PNG per trait, and the number after #
 # is its weight: "Circle#30.png" is twice as likely as a "#15" in the same folder.
 
@@ -48,3 +54,16 @@ file = "one-of-ones/color-bars.png"
 name = "Color Bars"
 id = 8
 traits = { "Key" = "Color Bars" }
+
+# Numbers every token rolls for itself. display can be number, boost_number, boost_percentage or date.
+
+# [[stat]]
+# name = "Ink"
+# from = 1
+# to = 100
+
+# The pictures on the collection's own page. Without this, it uses your first token.
+
+# [collection]
+# image = "docs/collection.png"
+# banner = "docs/banner.png"

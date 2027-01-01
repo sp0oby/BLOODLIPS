@@ -43,6 +43,18 @@ pub struct OneOfOne {
     name: str,
     id: Option<u64>,
     attributes: Vec<Attribute>,
+    /// A video, sound or 3D model for this token.
+    animation: str,
+}
+
+/// A number every token gets, rolled from the seed.
+@derive(Eq, Show)
+pub struct Stat {
+    label: str,
+    from: u64,
+    to: u64,
+    /// How marketplaces show it: number, boost_number, boost_percentage or date.
+    display: str,
 }
 
 @derive(Eq, Show)
@@ -59,6 +71,14 @@ pub struct Config {
     forbids: Vec<Forbid>,
     exacts: Vec<Exact>,
     ones: Vec<OneOfOne>,
+    stats: Vec<Stat>,
+    /// Six hex digits, or empty.
+    background_color: str,
+    /// Where each token's video, sound or model is, with {id} in it, or empty.
+    animation: str,
+    /// Pictures for the collection's own page: paths next to the config, or empty.
+    collection_image: str,
+    collection_banner: str,
 }
 
 priv fn known(table: toml.Value, place: str, allowed: [str]) fails { Problem } {
@@ -129,7 +149,7 @@ priv fn parse_layer(t: toml.Value, n: u64) -> LayerSpec fails { Problem } {
 
 priv fn parse_one(t: toml.Value, n: u64) -> OneOfOne fails { Problem } {
     let place = "[[one_of_one]] number $n"
-    known(t, place, ["file", "name", "id", "traits"])?
+    known(t, place, ["file", "name", "id", "traits", "animation"])?
     let attributes: Vec<Attribute> = []
     if t.get("traits") is .Some(traits) {
         let .Table(entries) = traits else {
@@ -146,14 +166,37 @@ priv fn parse_one(t: toml.Value, n: u64) -> OneOfOne fails { Problem } {
         name: need_text(t, "name", place)?,
         id,
         attributes: move attributes,
+        animation: text_or(t, "animation", place, "")?,
     }
+}
+
+priv fn parse_stat(t: toml.Value, n: u64) -> Stat fails { Problem } {
+    let place = "[[stat]] number $n"
+    known(t, place, ["name", "from", "to", "display"])?
+    let (from, to) = (count_or(t, "from", place, .Some(1))?, count_or(t, "to", place, .None)?)
+    if to < from { fail Problem { msg: "$place: \"to\" must be at least \"from\"" } }
+    if to > 9_007_199_254_740_991 { fail Problem { msg: "$place: \"to\" is too big" } }
+    let display = text_or(t, "display", place, "number")?
+    match display {
+        "number" | "boost_number" | "boost_percentage" | "date" => {},
+        _ => fail Problem { msg: "$place: display \"$display\" isn't one of number, boost_number, boost_percentage or date" },
+    }
+    Stat { label: need_text(t, "name", place)?, from, to, display }
+}
+
+priv fn hex_color(s: str) -> str fails { Problem } {
+    let c = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
+    let fine = c.len() == 6 || c.is_empty()
+    for i in 0..c.len() { let b = c.byte(i); if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F') { fine = false } }
+    if !fine { fail Problem { msg: "background_color \"$s\" must be six hex digits, such as \"ffffff\"" } }
+    c
 }
 
 pub fn parse_config(text: str) -> Config fails { Problem } {
     let doc = toml.parse(text) catch {
         toml.Error { line, col, msg, .. } => fail Problem { msg: "the config doesn't parse at line $line, column $col: $msg" },
     }
-    known(doc, "the config", ["name", "description", "size", "seed", "start_id", "image_base", "external_url", "layers_dir", "layer", "forbid", "exact", "one_of_one"])?
+    known(doc, "the config", ["name", "description", "size", "seed", "start_id", "image_base", "external_url", "layers_dir", "background_color", "animation", "collection", "layer", "forbid", "exact", "one_of_one", "stat"])?
     let top = "the config"
     let layers: Vec<LayerSpec> = []
     for t in tables(doc, "layer")? {
@@ -184,6 +227,20 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
     }
     let ones: Vec<OneOfOne> = []
     for t in tables(doc, "one_of_one")? { ones.push(parse_one(t, ones.len() + 1)?) }
+    let stats: Vec<Stat> = []
+    for t in tables(doc, "stat")? {
+        let stat = parse_stat(t, stats.len() + 1)?
+        for l in layers { if l.label == stat.label { fail Problem { msg: "a layer and a [[stat]] are both called \"${stat.label}\"" } } }
+        for s in stats { if s.label == stat.label { fail Problem { msg: "two [[stat]] sections are both called \"${stat.label}\"" } } }
+        stats.push(move stat)
+    }
+    let collection_image = ""
+    let collection_banner = ""
+    if doc.get("collection") is .Some(c) {
+        known(c, "[collection]", ["image", "banner"])?
+        collection_image = text_or(c, "image", "[collection]", "")?
+        collection_banner = text_or(c, "banner", "[collection]", "")?
+    }
     let size = count_or(doc, "size", top, .None)?
     if size == 0 { fail Problem { msg: "size must be at least 1" } }
     if size > 1_000_000 { fail Problem { msg: "size can't be more than 1,000,000" } }
@@ -200,5 +257,10 @@ pub fn parse_config(text: str) -> Config fails { Problem } {
         forbids: move forbids,
         exacts: move exacts,
         ones: move ones,
+        stats: move stats,
+        background_color: hex_color(text_or(doc, "background_color", top, "")?)?,
+        animation: text_or(doc, "animation", top, "")?,
+        collection_image,
+        collection_banner,
     }
 }
