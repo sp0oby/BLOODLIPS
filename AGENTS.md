@@ -17,6 +17,7 @@ BloodLips turns folders of PNG layers into an NFT collection: images, metadata, 
 5. `blood run -- build` draws everything into `build/`.
 6. The person uploads `build/images` to IPFS and gives you the address. Then `blood run -- metadata ADDRESS`.
 7. The person uploads `build/json`. That second address goes to the contract.
+8. Once the art is revealed on chain, `build/gallery.json` can go into BloodMint. Not before: it says which piece is which.
 
 [BloodMint](https://github.com/sp0oby/BLOODMINT) has the contract and the page, and its own `AGENTS.md`.
 

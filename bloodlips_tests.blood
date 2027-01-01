@@ -194,3 +194,22 @@ test "mistakes in the new settings are explained" {
     assert message_of("$base$layer[[stat]]\nname = \"B\"\nto = 3\ndisplay = \"bar\"\n").contains("boost_percentage")
     assert message_of("$base$layer[collection]\npicture = \"x\"\n").contains("\"picture\"")
 }
+
+test "the gallery ranks the rarest first, and ties share a rank" {
+    let cfg = sample_config("[[one_of_one]]\nfile = \"x.png\"\nname = \"X\"\nid = 3\ntraits = { \"Mood\" = \"Odd\" }\n")?
+    let d = sample_deck()
+    let tokens = deal(cfg, d)?
+    let plan = Plan { cfg, deck: d, tokens }
+    let g = std.json.Value.parse(std.text.from_utf8(std.bytes.Bytes.into_vec(gallery_json(plan)))?)?
+    let all = g.get("tokens")?
+    assert all.len() == 40 && g.get("traits")?.len() == 4 && g.get("names")?.get("3")?.as_str() == .Some("X")
+    // The one of one is the only token with a mood, and the only one with no back, face or hat.
+    assert all.at(2)?.at(0)?.as_i64() == .Some(1)
+    let worse: Vec<u64> = []
+    for i in 0..40u64 {
+        let mine = all.at(i)?.at(0)?.as_i64() ?? 0
+        let ahead: i64 = 0
+        for j in 0..40u64 { if (all.at(j)?.at(0)?.as_i64() ?? 0) < mine { ahead += 1 } }
+        assert mine == ahead + 1
+    }
+}

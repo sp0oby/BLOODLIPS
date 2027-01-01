@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.3.1`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
@@ -43,7 +43,7 @@ Put your layers in folders, set the odds, and get a finished collection: images,
 
 Start here if you have art to generate. When the collection is drawn, [Launch](#launch) takes you to a live mint.
 
-You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+You also need an IPFS service for the art, a browser wallet, and any static web host.
 
 ## Quick start
 
@@ -200,15 +200,10 @@ From a folder of art to a live mint:
    The bare CID or a gateway link works too. So does a plain `https://` address, if you host the images yourself.
 
 4. **Upload the metadata.** Put the folder `build/json` on IPFS the same way. You get a second CID. Leave everything in the folder: `collection.json` tells marketplaces about your collection.
-5. **Tell your contract.** With the contract in [BloodMint](https://github.com/sp0oby/BLOODMINT):
-
-   ```sh
-   cast send CONTRACT "setBaseURI(string)" "ipfs://YOUR_JSON_CID/" --rpc-url YOUR_RPC --account deployer
-   ```
-
-   Any ERC-721 works if its `tokenURI` adds the token's number and `.json` to that address.
+5. **Tell your contract.** In [BloodMint](https://github.com/sp0oby/BLOODMINT), paste the second address into the owner page and press "Reveal the art". Any other ERC-721 works if its `tokenURI` adds the token's number and `.json` to that address.
 
 6. **Open the mint.** BloodMint is the page for it. After someone mints, it shows them the piece they got.
+7. **Add the gallery.** Once the art is revealed, copy `build/gallery.json` into BloodMint. People can then filter the collection by trait and sort it by rarity. Not before the reveal: it says which piece is which.
 
 If you change a trait or the seed after step 1, `metadata` notices that the images no longer match and stops.
 
@@ -223,7 +218,7 @@ sha256sum hashes.txt
 ```
 
 > [!IMPORTANT]
-> Keep the seed private until the mint is over. With the seed, the config and the art, anyone can work out which token gets what. Stay on one Blood version until then too, because PNG bytes can change between versions.
+> Keep the seed and `gallery.json` private until the mint is over. With the seed, the config and the art, anyone can work out which token gets what. Stay on one Blood version until then too, because PNG bytes can change between versions.
 
 ## Coming from HashLips
 
@@ -271,6 +266,10 @@ The tests cover the rules, the seed, the blending math and the config errors.
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.4.0**
+
+- `build/gallery.json` for BloodMint's gallery: every trait, who has what, and a rarity rank. Collections deal exactly the same as before.
 
 **0.3.1**
 

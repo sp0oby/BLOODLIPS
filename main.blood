@@ -135,6 +135,8 @@ priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Prob
     all.push_str("]\n")
     save(std.path.join(dir, "_metadata.json"), std.bytes.Bytes.into_vec(move all))?
     save(std.path.join(dir, "collection.json"), std.bytes.Bytes.into_vec(collection_json(plan)))?
+    // Next to the folder, not in it: uploading it there would give the whole deal away.
+    save(std.path.join(build, "gallery.json"), std.bytes.Bytes.into_vec(gallery_json(plan)))?
 }
 
 priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
