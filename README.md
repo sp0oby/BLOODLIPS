@@ -34,7 +34,13 @@ Put your layers in folders, set the odds, and get a finished collection: images,
 
 ## Quick start
 
-1. Install Clang and Blood `0.0.30`:
+1. Install Clang, then Blood `0.0.30`:
+
+   | You're on | First |
+   | --- | --- |
+   | Ubuntu 24.04 or newer | `sudo apt install clang` |
+   | Mac with Apple silicon, macOS 15 or newer | `xcode-select --install` |
+   | Windows | Blood's own Windows version is experimental. Install Ubuntu with `wsl --install`, then follow the Ubuntu line inside it |
 
    ```sh
    curl -fsSL https://blood-lang.org/install.sh | sh
