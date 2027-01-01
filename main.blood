@@ -6,7 +6,8 @@ priv const USAGE: str = "BloodLips: layered art in, a finished NFT collection ou
   blood run -- check      read the config and art, and show how the traits fall
   blood run -- preview    draw a contact sheet of the first 25 tokens
   blood run -- build      draw every token and write its metadata
-  blood run -- metadata   rewrite the metadata only, after you set image_base
+  blood run -- metadata ADDRESS
+                          point the metadata at your uploaded images: ipfs://..., a CID or a web address
 
   --config FILE   the config to use (default: bloodlips.toml)
   --count N       how many tokens preview draws (1 to 400)
@@ -16,10 +17,12 @@ priv struct Args {
     verb: str,
     config: str,
     count: u64,
+    /// Where the images went, for `metadata`.
+    address: str,
 }
 
 priv fn parse_args(args: Vec<str>) -> Args fails { Problem } {
-    let out = Args { verb: "", config: "bloodlips.toml", count: 25 }
+    let out = Args { verb: "", config: "bloodlips.toml", count: 25, address: "" }
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -35,6 +38,7 @@ priv fn parse_args(args: Vec<str>) -> Args fails { Problem } {
             i += 2
             continue
         }
+        if out.verb == "metadata" && out.address.is_empty() && !a.starts_with("--") { out.address = move a; i += 1; continue }
         if !out.verb.is_empty() || a.starts_with("--") && a != "--help" { fail Problem { msg: "I don't know what \"$a\" means here. Use check, preview, build or metadata" } }
         out.verb = move a
         i += 1
@@ -162,11 +166,65 @@ priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock,
     write_metadata(plan, build)?
     save(std.path.join(build, "deal.txt"), std.bytes.of_str("${deal_hash(plan)}\n"))?
     let ms = timer.elapsed_ms()
-    say("$total tokens in ${ms / 1000}.${ms % 1000 / 100}s\nprovenance $provenance\n")?
+    say("$total tokens in ${ms / 1000}.${ms % 1000 / 100}s\nprovenance $provenance\n\nNext: upload the folder build/images to IPFS, then run\n\n  blood run -- metadata ipfs://IMAGES_FOLDER_CID\n")?
 }
 
-priv fn run_metadata(config: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+/// The address to put in `image_base`, from whatever an IPFS service hands you: `ipfs://CID`, a bare CID,
+/// or a gateway link. Other web addresses are kept as they are.
+pub fn image_address(given: str) -> Option<str> {
+    let s = given.trim().clone()
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    for i in 0..s.len() { if s.byte(i) <= 32 || s.byte(i) == '"' || s.byte(i) == '\\' || s.byte(i) > 126 { return .None } }
+    if s.ends_with(".png") { return .None }
+    let web = s.starts_with("https://")
+    if web {
+        let at: Option<u64> = try s.find("/ipfs/")
+        let .Some(n) = at else { return if s.len() > 8 { .Some(s) } else { .None } }
+        s = s[n + 6..s.len()].clone()
+    }
+    if s.starts_with("ipfs://") { s = s[7..s.len()].clone() }
+    // A CID is 46 characters starting Qm, or a longer one starting baf. A folder may follow it.
+    let cid = s.clone()
+    let slash: Option<u64> = try s.find("/")
+    if slash is .Some(n) { cid = s[0..n].clone() }
+    for i in 0..cid.len() {
+        let b = cid.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') { return .None }
+    }
+    if cid.starts_with("Qm") && cid.len() == 46 || cid.starts_with("baf") && cid.len() >= 50 { .Some("ipfs://$s") } else { .None }
+}
+
+/// Change the `image_base` line in the config and leave the rest alone.
+pub fn with_image_base(text: str, address: str) -> Option<str> {
+    let out = ""
+    let done = false
+    let first = true
+    for line in text.split("\n") {
+        if !first { out.push("\n") }
+        first = false
+        let bare = line.trim()
+        if !done && bare.starts_with("image_base") && bare[10..bare.len()].trim().starts_with("=") {
+            out.push("image_base = \"$address\"")
+            done = true
+        } else if !done && bare.starts_with("[") {
+            // Settings have to come before the first section.
+            out.push("image_base = \"$address\"\n\n$line")
+            done = true
+        } else { out.push(line) }
+    }
+    if done { .Some(out) } else { .None }
+}
+
+priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let next = "\nNext: upload the folder build/json the same way, then give its address to your contract.\nWith the BloodMint contract:\n\n  cast send CONTRACT \"setBaseURI(string)\" \"ipfs://JSON_FOLDER_CID/\" --rpc-url YOUR_RPC --account deployer\n\nKeep the / at the end.\n"
+    if !given.is_empty() {
+        let .Some(address) = image_address(given) else { fail Problem { msg: "\"$given\" isn't the address of a folder. Use ipfs://..., the folder's CID, or an https:// address" } }
+        let text = std.sys.Fs.read_text(config) catch { _ => fail Problem { msg: "can't read \"$config\"" } }
+        let .Some(changed) = with_image_base(text, address) else { fail Problem { msg: "couldn't set image_base in \"$config\"" } }
+        save(config, std.bytes.of_str(changed))?
+    }
     let plan = read_plan(config)?
+    if plan.cfg.image_base.contains("REPLACE_ME") { fail Problem { msg: "upload build/images first, then run: blood run -- metadata ipfs://THE_FOLDER_CID" } }
     let build = std.path.join(root_of(config), "build")
     let drawn = std.sys.Fs.read_text(std.path.join(build, "deal.txt")) catch {
         std.sys.IoError { .. } => fail Problem { msg: "there is no finished build yet. Run the build command first" },
@@ -176,7 +234,7 @@ priv fn run_metadata(config: str) needs { std.sys.Fs, std.sys.Stdio } fails { Pr
         fail Problem { msg: "the traits have changed since the images were drawn, so new metadata wouldn't match them. Run the build command again" }
     }
     write_metadata(plan, build)?
-    say("${plan.tokens.len()} metadata files now point at ${plan.cfg.image_base}\n")?
+    say("${plan.tokens.len()} metadata files now point at ${plan.cfg.image_base}\n$next")?
 }
 
 priv fn run_preview(config: str, count: u64) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
@@ -235,7 +293,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, st
         },
         "preview" => run_preview(a.config, a.count)?,
         "build" => run_build(a.config)?,
-        "metadata" => run_metadata(a.config)?,
+        "metadata" => run_metadata(a.config, a.address)?,
         _ => fail Problem { msg: "there is no \"${a.verb}\" command. Use check, preview, build or metadata" },
     }
 }

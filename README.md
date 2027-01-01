@@ -9,7 +9,7 @@
 
 **HashLips, but in [Blood](https://github.com/anomalyco/blood). Layered PNGs in, NFT collection out.**
 
-[Quick start](#quick-start) · [Use your own art](#use-your-own-art) · [Rules](#rules) · [Coming from HashLips](#coming-from-hashlips) · [Benchmarks](#benchmarks)
+[Quick start](#quick-start) · [Use your own art](#use-your-own-art) · [Rules](#rules) · [Launch](#launch) · [Coming from HashLips](#coming-from-hashlips) · [Benchmarks](#benchmarks)
 
 </div>
 
@@ -29,6 +29,7 @@ Put your layers in folders, set the odds, and get a finished collection: images,
 - **Instant contact sheet.** See up to 400 tokens in one image before you draw the full set.
 - **Provenance anyone can check.** Every image is hashed, and `sha256sum` is all it takes to verify.
 - **Errors you can act on.** Misspell a trait and it lists the ones that exist.
+- **Ready for IPFS.** Paste the address of your uploaded images and it finishes the metadata, then tells you what to run next.
 - **No keys.** It never touches a wallet, a private key or the network.
 
 ## Quick start
@@ -91,7 +92,7 @@ opacity = 60
 | `name`, `size`, `seed` | required | Tokens are named `name #id` |
 | `description`, `external_url` | empty | Copied to every token |
 | `start_id` | `1` | |
-| `image_base` | `ipfs://REPLACE_ME` | Goes before `/1.png` in the metadata |
+| `image_base` | `ipfs://REPLACE_ME` | Goes before `/1.png` in the metadata. `blood run -- metadata ADDRESS` sets it for you |
 | `layers_dir` | `layers` | |
 
 | `[[layer]]` | Default | |
@@ -128,10 +129,32 @@ Weights are odds, not quotas, so a 10% trait lands near 10%. Rules shift the odd
 
 ## Launch
 
-1. Run `blood run -- build` and upload `build/images` to IPFS.
-2. Set `image_base` to the folder's address, such as `ipfs://bafy...`.
-3. Run `blood run -- metadata`. It rewrites the JSON without redrawing, and refuses if the traits no longer match the images.
-4. Upload `build/json`. The files end in `.json`, so your contract's `tokenURI` has to add that.
+From a folder of art to a live mint:
+
+1. **Draw it.** `blood run -- build`
+2. **Upload the images.** Put the folder `build/images` on IPFS with any service that takes folders, such as Pinata. You get back an address that starts with `baf` or `Qm`, called a CID.
+3. **Paste it in.** This puts the address in `bloodlips.toml` and in every metadata file, without drawing anything again:
+
+   ```sh
+   blood run -- metadata ipfs://YOUR_IMAGES_CID
+   ```
+
+   The bare CID or a gateway link works too. So does a plain `https://` address, if you host the images yourself.
+
+4. **Upload the metadata.** Put the folder `build/json` on IPFS the same way. You get a second CID.
+5. **Tell your contract.** With the contract in [BloodMint](https://github.com/sp0oby/BLOODMINT):
+
+   ```sh
+   cast send CONTRACT "setBaseURI(string)" "ipfs://YOUR_JSON_CID/" --rpc-url YOUR_RPC --account deployer
+   ```
+
+   Any ERC-721 works if its `tokenURI` adds the token's number and `.json` to that address.
+
+6. **Open the mint.** BloodMint is the page for it. After someone mints, it shows them the piece they got.
+
+If you change a trait or the seed after step 1, `metadata` notices that the images no longer match and stops.
+
+### Prove nothing was swapped
 
 Publish the hash in `provenance.txt` before the mint and `hashes.txt` after it. Then anyone can check that no image was swapped:
 

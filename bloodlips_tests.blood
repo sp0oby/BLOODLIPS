@@ -108,3 +108,17 @@ test "see-through art keeps its color" {
 test "percentages round" {
     assert percent(1, 3) == "33.33" && percent(2, 3) == "66.67" && percent(1, 10000) == "0.01" && percent(0, 0) == "0.00"
 }
+
+test "image addresses in every shape people paste" {
+    let cid = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+    for given in ["ipfs://$cid", "ipfs://$cid/", cid.clone(), "https://gateway.pinata.cloud/ipfs/$cid", "  $cid \n"] { assert image_address(given) == .Some("ipfs://$cid") }
+    assert image_address("ipfs://$cid/images") == .Some("ipfs://$cid/images")
+    assert image_address("https://art.example.com/drop/") == .Some("https://art.example.com/drop")
+    for bad in ["", "hello", "ipfs://", "ipfs://REPLACE_ME", "ipfs://$cid/1.png", "http://x.test", "x\" y"] { assert image_address(bad) is .None }
+}
+
+test "setting the image address leaves the rest of the config alone" {
+    let text = "name = \"A\"\nimage_base = \"ipfs://OLD\"  # note\n[[layer]]\nfolder = \"image_base\"\n"
+    assert with_image_base(text, "ipfs://NEW") == .Some("name = \"A\"\nimage_base = \"ipfs://NEW\"\n[[layer]]\nfolder = \"image_base\"\n")
+    assert with_image_base("name = \"A\"\n[[layer]]\n", "x") == .Some("name = \"A\"\nimage_base = \"x\"\n\n[[layer]]\n")
+}
