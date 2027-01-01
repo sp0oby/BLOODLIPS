@@ -33,6 +33,18 @@ Put your layers in folders, set the odds, and get a finished collection: images,
 - **Ready for IPFS.** Paste the address of your uploaded images and it finishes the metadata, then tells you what to run next.
 - **No keys.** It never touches a wallet, a private key or the network.
 
+## The kit
+
+| | |
+| --- | --- |
+| **BloodLips** (this one) | Turns your layers into the collection: images, metadata, rarity |
+| [BloodMint](https://github.com/sp0oby/BLOODMINT) | The contract, and the page people mint from |
+| [Blood3](https://github.com/sp0oby/BLOOD3) | The library underneath, for building any other page that talks to a chain |
+
+Start here if you have art to generate. When the collection is drawn, [Launch](#launch) takes you to a live mint.
+
+You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to deploy the contract, and any static web host.
+
 ## Quick start
 
 1. Install Clang, then Blood `0.0.30`:
@@ -114,6 +126,22 @@ opacity = 60
 | `unique` | `true` | With `false`, tokens that differ only in this layer count as duplicates |
 
 </details>
+
+### With an agent
+
+Put your layers in `layers/`, open the repo in your coding agent, and paste this. Fill in the brackets first:
+
+```text
+Read AGENTS.md, then set up my collection. My layers are in layers/, back to front: [folder, folder, ...].
+
+Name: [name]
+What it is: [one or two sentences]
+How many: [1000]
+Rare: [traits that should be rare]
+Never together: [traits that clash]
+
+Show me the trait odds and the preview before you build the full set.
+```
 
 ## More for marketplaces
 
@@ -248,6 +276,7 @@ No code is copied from other Blood projects.
 - `animation` and `background_color`.
 - `collection.json`, with an optional picture and banner from `[collection]`.
 - Existing collections deal exactly the same as before.
+- `AGENTS.md`, so a coding agent can set up your collection.
 
 **0.2.0**
 
