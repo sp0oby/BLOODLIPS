@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.1.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.2.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
@@ -217,6 +217,17 @@ The tests cover the rules, the seed, the blending math and the config errors.
 - The wordmark is drawn from [DM Sans](https://github.com/googlefonts/dm-fonts) (SIL Open Font License).
 
 No code is copied from other Blood projects.
+
+## Changelog
+
+**0.2.0**
+
+- `metadata` takes the address of your uploaded images and fills in the config and every file. It understands `ipfs://`, a bare CID, a gateway link or a web address.
+- `build` and `metadata` tell you what to do next.
+
+**0.1.0**
+
+- First release: layers, weights, rules, blending, a contact sheet, a rarity table and a provenance hash.
 
 ## License
 
