@@ -4,7 +4,7 @@ BloodLips turns folders of PNG layers into an NFT collection: images, metadata, 
 
 ## Before you start
 
-1. If you'll change the code, load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax. Making a collection only needs the config and the commands.
+1. If you'll change the code, load the language first: read `~/.blood/toolchains/*/share/skill/SKILL.md`. Blood is new, so don't guess its syntax. If Blood says version `0.0.30` isn't installed, run `blood toolchain install 0.0.30`. Making a collection only needs the config and the commands.
 2. Read `README.md` and `bloodlips.toml`. They're short.
 3. Ask for what you can't see: the name, how many, which traits should be rare, which should never meet, and whether there are one of ones.
 

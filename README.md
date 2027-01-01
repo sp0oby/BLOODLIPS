@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.3.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.3.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
@@ -59,6 +59,8 @@ You also need an IPFS service for the art, [Foundry](https://getfoundry.sh) to d
    curl -fsSL https://blood-lang.org/install.sh | sh
    export PATH="$HOME/.blood/bin:$PATH"
    ```
+
+   If you get a newer Blood than `0.0.30`, that's fine. This repo asks for `0.0.30`, and Blood offers to download it. Say yes, or run `blood toolchain install 0.0.30`.
 
 2. Fork this repo, clone your fork, and draw the test collection:
 
@@ -269,6 +271,10 @@ The tests cover the rules, the seed, the blending math and the config errors.
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.3.1**
+
+- The repo now names the Blood version it needs, so a newer Blood still builds it.
 
 **0.3.0**
 
