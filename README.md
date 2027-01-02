@@ -14,7 +14,7 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.4.0`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
@@ -272,6 +272,10 @@ The tests cover the rules, the seed, the blending math and the config errors.
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.4.1**
+
+- `metadata` points to BloodMint's owner page instead of a `cast` command.
 
 **0.4.0**
 

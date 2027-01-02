@@ -237,7 +237,7 @@ pub fn with_image_base(text: str, address: str) -> Option<str> {
 }
 
 priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    let next = "\nNext: upload the folder build/json the same way, then give its address to your contract.\nWith the BloodMint contract:\n\n  cast send CONTRACT \"setBaseURI(string)\" \"ipfs://JSON_FOLDER_CID/\" --rpc-url YOUR_RPC --account deployer\n\nKeep the / at the end.\n"
+    let next = "\nNext: upload the folder build/json the same way, then give its address to your contract.\nWith BloodMint, run this there and paste the address under Art:\n\n  blood run owner.main\n"
     if !given.is_empty() {
         let .Some(address) = image_address(given) else { fail Problem { msg: "\"$given\" isn't the address of a folder. Use ipfs://..., the folder's CID, or an https:// address" } }
         let text = std.sys.Fs.read_text(config) catch { _ => fail Problem { msg: "can't read \"$config\"" } }
