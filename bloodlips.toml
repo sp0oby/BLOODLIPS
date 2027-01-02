@@ -1,9 +1,9 @@
-# Test layers, so you can see how everything works. Swap in your own art and edit this to match.
+# A sample collection, so you can see how everything works. Swap in your own art and edit this to match.
 
-name = "Test Print"
-description = "Placeholder art. Replace me."
+name = "O Positive"
+description = "Little blood bags, each one a different type."
 size = 100
-seed = "test print"            # the same seed always deals the same collection
+seed = "o positive"            # the same seed always deals the same collection
 start_id = 1
 image_base = "ipfs://REPLACE_ME"  # set this after uploading, then run the metadata command
 
@@ -14,51 +14,60 @@ image_base = "ipfs://REPLACE_ME"  # set this after uploading, then run the metad
 # animation = "ipfs://REPLACE_ME/{id}.mp4"  # a video, sound or 3D model per token, which you make and upload
 
 # Layers, back to front. Each folder in layers/ holds one PNG per trait, and the number after #
-# is its weight: "Circle#30.png" is twice as likely as a "#15" in the same folder.
+# is its weight: "Horns#14.png" is twice as likely as a "#7" in the same folder.
 
 [[layer]]
-folder = "Paper"
+folder = "Room"
 unique = false                 # two tokens that differ only here count as duplicates
 
 [[layer]]
-folder = "Cyan"
-blend = "multiply"             # normal, multiply, screen or overlay
+folder = "Back"
 
 [[layer]]
-folder = "Magenta"
-blend = "multiply"
+folder = "Blood"
+# blend = "multiply"           # normal, multiply, screen or overlay
 
 [[layer]]
-folder = "Yellow"
-blend = "multiply"
+folder = "Eyes"
 
 [[layer]]
-folder = "Key"
+folder = "Mouth"
+
+[[layer]]
+folder = "Extra"
 
 # Traits that never meet.
 
-[[forbid]]                     # a grid on graph paper is hard to read
-trait = "Paper/Graph"
-with = ["Key/Grid", "Key/Lines"]
+[[forbid]]                     # they'd sit in the same spot
+trait = "Back/Halo"
+with = ["Extra/Nurse cap", "Extra/Crown", "Extra/Headphones", "Extra/Sprout"]
+
+[[forbid]]
+trait = "Back/Horns"
+with = ["Extra/Nurse cap", "Extra/Crown", "Extra/Headphones", "Extra/Bow", "Extra/Sprout"]
+
+[[forbid]]                     # a patch covers what makes these work
+trait = "Extra/Eye patch"
+with = ["Eyes/Wink", "Eyes/Fainted", "Eyes/Grumpy", "Eyes/In love", "Mouth/Fangs"]
 
 # Traits with an exact count. Their weight is ignored.
 
 [[exact]]
-trait = "Key/Registration"
+trait = "Extra/Crown"
 count = 3
 
 # Finished images that take a token each. Without an id, the spot is random.
 
 [[one_of_one]]
-file = "one-of-ones/color-bars.png"
-name = "Color Bars"
+file = "one-of-ones/golden.png"
+name = "Golden"
 id = 8
-traits = { "Key" = "Color Bars" }
+traits = { "Blood" = "Golden" }
 
 # Numbers every token rolls for itself. display can be number, boost_number, boost_percentage or date.
 
 # [[stat]]
-# name = "Ink"
+# name = "Volume"
 # from = 1
 # to = 100
 

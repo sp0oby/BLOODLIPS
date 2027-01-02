@@ -1,8 +1,7 @@
 /// Layered art in, a finished NFT collection out.
 Package {
     name: "bloodlips"
-    version: "0.4.1"
+    version: "0.5.0"
     entry: "bloodlips.main"
     deps: [Dep { name: "image", source: .Blood }, Dep { name: "toml", source: .Blood }]
-    toolchain: "0.0.30"
 }

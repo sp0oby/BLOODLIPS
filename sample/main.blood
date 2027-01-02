@@ -1,0 +1,33 @@
+namespace sample
+
+struct Problem { msg: str }
+
+/// SVG on a see-through sheet, as a PNG.
+fn png(art: str) -> Vec<u8> fails { Problem } {
+    let text = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>$art</svg>"
+    let bytes = std.bytes.of_str(text)
+    let drawn = svg.render(bytes.view_of(), SIZE, SIZE) catch { _ => fail Problem { msg: "can't draw this" } }
+    image.png_encode(image.Image { w: SIZE.to_u32(), h: SIZE.to_u32(), pixels: move drawn.pixels }) catch { _ => fail Problem { msg: "can't write a PNG" } }
+}
+
+fn save(path: str, art: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let bytes = png(art)?
+    std.sys.Fs.write(path, bytes) catch { std.sys.IoError { .. } => fail Problem { msg: "can't write \"$path\"" } }
+    std.sys.Stdio.eprintln("  $path")
+}
+
+fn draw() needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    for l in layers() {
+        let dir = "layers/${l.folder}"
+        std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail Problem { msg: "can't create \"$dir\"" } }
+        for t in l.traits { save("$dir/${t.name}#${t.weight}.png", t.art)? }
+    }
+    save("one-of-ones/golden.png", golden())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        draw() catch { Problem { msg } => { std.sys.Stdio.eprintln("sample: $msg"); return 1 } }
+        0
+    }
+}

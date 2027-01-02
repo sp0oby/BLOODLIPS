@@ -1,0 +1,372 @@
+namespace bloodlips
+
+priv const UPLOAD_USAGE: str = "blood run -- upload: put the images and the metadata on IPFS
+
+  --to local      your own IPFS node, such as IPFS Desktop, on this computer
+  --to pinata     Pinata. Your key goes in PINATA_JWT
+  --to filebase   Filebase, on a paid plan. Your key goes in FILEBASE_TOKEN
+                  Without --to, it's the one whose key is set, or else your own node
+
+  --dry-run         work out both addresses and stop. Nothing goes online
+  --key-file FILE   read the key from a file instead. It has to be outside the project
+  --node ADDRESS    where your node listens (default: http://127.0.0.1:5001)
+  --yes             don't ask before uploading. Needs --to
+  --again           upload even what is already up
+  --accept CID      use this address, though it can't be checked from here
+  --config FILE     the config to use (default: bloodlips.toml)
+"
+
+priv struct Wish {
+    config: str = "bloodlips.toml",
+    home: Option<Home> = Option.None,
+    node: str = NODE,
+    key_file: str = "",
+    accept: Vec<str> = [],
+    yes: bool = false,
+    dry: bool = false,
+    again: bool = false,
+    help: bool = false,
+}
+
+priv fn parse_wish(args: Vec<str>) -> Wish fails { Problem } {
+    let w = Wish {}
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        match a {
+            "--yes" => { w.yes = true; continue },
+            "--dry-run" => { w.dry = true; continue },
+            "--again" => { w.again = true; continue },
+            "--help" | "help" => { w.help = true; continue },
+            "--to" | "--node" | "--key-file" | "--accept" | "--config" => {},
+            // It doesn't repeat what it was given: that could be a key.
+            _ => fail Problem { msg: "I don't know one of those settings. See: blood run -- upload --help. A key never goes on the command line" },
+        }
+        if i >= args.len() { fail Problem { msg: "$a needs a value" } }
+        let v = args[i].clone()
+        i += 1
+        match a {
+            "--to" => { let .Some(h) = home_named(v) else { fail Problem { msg: "--to can be local, pinata or filebase" } }; w.home = .Some(h) },
+            "--node" => {
+                let bare = if v.ends_with("/") { v[0..v.len() - 1].clone() } else { v.clone() }
+                if !is_local_node(bare) { fail Problem { msg: "--node has to be on this computer, such as $NODE" } }
+                w.node = bare
+            },
+            "--key-file" => w.key_file = v,
+            "--accept" => {
+                let bare = if v.starts_with("ipfs://") { v[7..v.len()].clone() } else { v.clone() }
+                if read_cid(bare) is .None { fail Problem { msg: "--accept needs a folder's CID" } }
+                w.accept.push(bare)
+            },
+            _ => w.config = v,
+        }
+    }
+    if w.yes && w.home is .None { fail Problem { msg: "--yes needs --to, so a script always uploads to the same place" } }
+    w
+}
+
+priv fn env_key(h: Home) -> str needs { std.sys.Env } { (std.sys.Env.var(h.key_name()) ?? "").trim().clone() }
+
+/// The service to use when nobody said: the one with a key.
+priv fn likely_home() -> Home needs { std.sys.Env } fails { Problem } {
+    let pinata = !env_key(.Pinata).is_empty()
+    let filebase = !env_key(.Filebase).is_empty()
+    if pinata && filebase { fail Problem { msg: "there is a key for Pinata and one for Filebase. Add --to pinata or --to filebase" } }
+    if pinata { .Pinata } else if filebase { .Filebase } else { .Node }
+}
+
+/// The key, from its file or the environment. Messages here never contain any of it.
+priv fn read_key(h: Home, file: str, root: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Problem } {
+    if h == .Node { return "" }
+    let key = env_key(h)
+    if !file.is_empty() {
+        let .Some(path) = (try std.path.resolve(file)).ok() else { fail Problem { msg: "can't find the key file" } }
+        let .Some(home) = (try std.path.resolve(root)).ok() else { fail Problem { msg: "can't find the project folder" } }
+        if path.starts_with(if home.ends_with("/") { home } else { "$home/" }) { fail Problem { msg: "the key file is inside the project, where it could end up on GitHub. Move it somewhere else, such as your home folder" } }
+        let up: Option<str> = try std.path.parent(path)
+        loop (dir: Option<str> = up) {
+            let .Some(d) = dir else { break }
+            if std.sys.Fs.exists(std.path.join(d, ".git")) ?? false { fail Problem { msg: "the key file is inside a git repo, where it could end up online. Move it somewhere else" } }
+            let next: Option<str> = try std.path.parent(d)
+            continue(if next == .Some(d) { Option.None } else { next })
+        }
+        let .Some(about) = (try std.sys.Fs.stat(path)).ok() else { fail Problem { msg: "can't read the key file" } }
+        if about.mode.to_u64() % 64 != 0 { fail Problem { msg: "other people on this computer can read the key file. Run chmod 600 on it first" } }
+        let text: Option<str> = try std.sys.Fs.read_text(path)
+        let .Some(t) = text else { fail Problem { msg: "can't read the key file" } }
+        key = t.trim().clone()
+    }
+    if key.is_empty() { fail Problem { msg: "${h.label()} needs your key. Put it in the environment variable ${h.key_name()}, or in a file outside the project with --key-file" } }
+    if !is_key(key) { fail Problem { msg: "that doesn't look like a key for ${h.label()}: it has letters a key never has, or it's too short or too long" } }
+    key
+}
+
+/// The files `build` puts in build/images.
+priv fn image_names(cfg: Config) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..cfg.size { out.push("${cfg.start_id + i}.png") }
+    if !cfg.collection_image.is_empty() { out.push(collection_file("collection", cfg.collection_image)) }
+    if !cfg.collection_banner.is_empty() { out.push(collection_file("banner", cfg.collection_banner)) }
+    out
+}
+
+priv fn json_names(cfg: Config) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..cfg.size { out.push("${cfg.start_id + i}.json") }
+    out.push("_metadata.json")
+    out.push("collection.json")
+    out
+}
+
+/// The folder must hold exactly these files: no link to somewhere else, and nothing that got in by accident.
+/// Hidden files, such as the ones macOS leaves everywhere, stay behind.
+priv fn check_folder(dir: str, names: Vec<str>) needs { std.sys.Fs } fails { Problem } {
+    let listed = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => fail Problem { msg: "can't open \"$dir\". Run the build command first" } }
+    let there: Set<str> = Set.new()
+    for e in listed {
+        if e.hidden || e.name.starts_with(".") { continue }
+        if e.kind != .File { fail Problem { msg: "\"${e.name}\" in \"$dir\" isn't a plain file. Run the build command again" } }
+        let _ = there.insert(e.name.clone())
+    }
+    let wanted: Set<str> = Set.new()
+    for n in names {
+        if !is_plain_name(n) { fail Problem { msg: "the file name \"$n\" can't be uploaded safely. Rename the picture so it ends in something simple, such as .png, and build again" } }
+        if !there.contains(n) { fail Problem { msg: "\"$n\" is missing from \"$dir\". Run the build command again" } }
+        let _ = wanted.insert(n.clone())
+    }
+    for e in there.items_view() { if !wanted.contains(e) { fail Problem { msg: "\"$dir\" has a file the build didn't make: \"$e\". Move it out, because everything in there goes online" } } }
+}
+
+/// A file as it was read: its address, its size and its SHA-256.
+priv struct Seen {
+    link: Link,
+    size: u64,
+    sha256: str,
+}
+
+/// Read every file once, on every core.
+priv fn look(dir: str, names: Vec<str>, cut: Cut) -> Vec<Seen> needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let out: Vec<Seen> = []
+    let step = std.tasks.Tasks.width() * 16
+    while out.len() < names.len() {
+        let from = out.len()
+        let some = names.view_of()[from..std.num.min(from + step, names.len())]
+        let got = std.tasks.par_map(some) { n: str => look_at(std.path.join(dir, n), cut) }
+        for k in 0..got.len() {
+            let .Some(s) = got.get_view(k) ?? .None else { fail Problem { msg: "can't read \"${names[from + k]}\" in \"$dir\"" } }
+            out.push(Seen { link: s.link.clone(), size: s.size, sha256: s.sha256.clone() })
+        }
+        tell("Checked", out.len(), names.len())
+    }
+    out
+}
+
+priv fn look_at(path: str, cut: Cut) -> Option<Seen> needs { std.sys.Fs } {
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = read else { return .None }
+    .Some(Seen { link: file_link(bytes, cut), size: bytes.len(), sha256: std.enc.hex_str(std.crypto.sha256(bytes)) })
+}
+
+priv fn entries_of(names: Vec<str>, seen: Vec<Seen>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 0..names.len() { out.push(Entry { name: names[i].clone(), link: seen[i].link.clone() }) }
+    out
+}
+
+/// The images must be the very ones in hashes.txt, or the provenance hash would be wrong.
+priv fn check_hashes(build: str, names: Vec<str>, seen: Vec<Seen>, size: u64) needs { std.sys.Fs } fails { Problem } {
+    let read: Option<str> = try std.sys.Fs.read_text(std.path.join(build, "hashes.txt"))
+    let .Some(text) = read else { fail Problem { msg: "can't read hashes.txt in \"$build\". Run the build command again" } }
+    let known: Set<str> = Set.new()
+    for l in text.split("\n") { let _ = known.insert(l.clone()) }
+    for i in 0..size { if !known.contains("${seen[i].sha256}  images/${names[i]}") { fail Problem { msg: "\"${names[i]}\" isn't the image that was drawn: its hash isn't in hashes.txt. Run the build command again" } } }
+}
+
+/// hashes.txt doesn't have the collection's own pictures, so those are compared with the ones in the config.
+priv fn check_pictures(plan: Plan, root: str, seen: Vec<Seen>) needs { std.sys.Fs } fails { Problem } {
+    let i = plan.cfg.size
+    for picture in collection_pictures(plan, root)? {
+        let (name, bytes) = picture.clone()
+        if seen[i].sha256 != std.enc.hex_str(std.crypto.sha256(bytes)) { fail Problem { msg: "\"$name\" in build/images isn't the picture in your config. Run the build command again" } }
+        i += 1
+    }
+}
+
+/// The address build/json will have once the metadata points at these images, worked out without writing anything.
+pub fn metadata_link(plan: Plan, images: str) -> Link fails { Problem } {
+    let cfg = plan.cfg.clone()
+    cfg.image_base = images.clone()
+    let p = Plan { cfg: move cfg, deck: plan.deck.clone(), tokens: plan.tokens.clone() }
+    let out: Vec<Entry> = []
+    each_json(p) { name: str, bytes: [u8] => out.push(Entry { name: name.clone(), link: file_link(bytes, CLASSIC) }) }
+    folder_link(out, 1)?
+}
+
+/// How an address compares with what we have.
+@derive(Eq, Show)
+pub enum Match {
+    /// The one we worked out.
+    Same,
+    /// The same files, cut up another way.
+    Recut,
+    /// None we can work out.
+    Unknown,
+}
+
+/// The other settings services are known to use.
+priv fn other_cuts(version: u64) -> Vec<Cut> {
+    if version == 0 { return [Cut { chunk: 262_144, width: 174, version: 0 }] }
+    [CLASSIC, Cut { chunk: 1_048_576, width: 1024, version: 1 }, Cut { chunk: 1_048_576, width: 174, version: 1 }]
+}
+
+/// Whether a service's address stands for exactly these files. An address is a hash of them, so if any way of
+/// cutting them up gives it, the service has every byte.
+priv fn compare(p: Parcel, ours: Vec<u8>, theirs: Vec<u8>) -> Match needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    if ours == theirs { return .Same }
+    // It may have been sent something newer than what was checked, and that would match itself.
+    if folder_link(entries_of(p.names, look(p.dir, p.names, CLASSIC)?), 1)?.cid != ours { fail Problem { msg: "the files in \"${p.dir}\" changed during the upload. Run the build command again, then upload again" } }
+    for cut in other_cuts(if theirs[0] == 0x12 { 0 } else { 1 }) {
+        let entries = entries_of(p.names, look(p.dir, p.names, cut)?)
+        // Services don't agree on when a folder is big enough to split up, so try it both ways.
+        if flat_folder(entries, cut.version).cid == theirs || sharded_folder(entries, cut.version)?.cid == theirs { return .Recut }
+    }
+    .Unknown
+}
+
+priv fn journal(build: str) -> str { std.path.join(build, "upload.txt") }
+
+/// Where this exact folder went before, if it did. The key is its own address, so a changed folder is a new one.
+priv fn earlier(build: str, h: Home, ours: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(journal(build)) ?? ""
+    for l in text.split("\n") { if l.starts_with("${h.label()} $ours ") { return read_cid(l[h.label().len() + ours.len() + 2..l.len()].clone()) } }
+    .None
+}
+
+priv fn remember(build: str, h: Home, ours: str, theirs: str) needs { std.sys.Fs } fails { Problem } {
+    let text = std.sys.Fs.read_text(journal(build)) ?? ""
+    if earlier(build, h, ours) is .Some(_) {
+        let kept = ""
+        for l in text.split("\n") { if !l.is_empty() && !l.starts_with("${h.label()} $ours ") { kept.push("$l\n") } }
+        text = kept
+    }
+    save(journal(build), std.bytes.of_str("$text${h.label()} $ours $theirs\n"))?
+}
+
+priv fn is_pinned(w: Wish, cid: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let (exit, code, body) = curl(pinned_config(w.node, cid), ".", 1_000_000, false, 0)?
+    if exit == 7 { fail Problem { msg: "no IPFS node answers at ${w.node}. Open IPFS Desktop, or run: ipfs daemon" } }
+    let v: Option<std.json.Value> = try std.json.Value.parse(body.trim())
+    let .Some(j) = v else { return false }
+    let keys = j.get_view("Keys")
+    if keys is .Some(k) { exit == 0 && code == 200 && k.get_view(cid) is .Some(_) } else { false }
+}
+
+/// Send one folder, check what the service made of it, and give back its address.
+priv fn deliver(w: Wish, h: Home, key: str, p: Parcel, ours: Vec<u8>, build: str, what: str, accept: Vec<str>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let mine = cid_text(ours)
+    if !w.again {
+        if h == .Node {
+            if is_pinned(w, mine)? { say("Already on your node: the $what\n")?; return mine }
+        } else if earlier(build, h, mine) is .Some(before) {
+            // The list is only a file, and it may have come with the folder. So its address is checked like any other.
+            let there = cid_text(before)
+            if accept.contains(there) || compare(p, ours, before)? != .Unknown { say("Already on ${h.label()}: the $what\n")?; return there }
+        }
+    }
+    say("Uploading the $what: ${grouped(p.names.len())} files\n")?
+    let bar = h != .Node && std.sys.Stdio.is_tty(2)
+    let config = upload_config(h, w.node, key, p, bar)
+    let found: Option<Vec<u8>> = .None
+    // A node on this computer either works or doesn't. A service gets three tries.
+    let waits: Vec<i64> = if h == .Node { [] } else { [5, 30] }
+    for go in 0..waits.len() + 1 {
+        let (exit, code, body) = curl(config, p.dir, 1_000_000 + p.names.len() * 1000, bar, if h == .Node { p.names.len() } else { 0 })?
+        let again = "Run the same command again later: folders that are already up are skipped, and the same files always get the same address."
+        match read_answer(h, exit, code, body, key) {
+            .Stored { cid } => { found = .Some(cid.clone()); break },
+            .Refused { why } => fail Problem { msg: "uploading the $what to ${h.label()} didn't work: $why" },
+            .Later { why } => {
+                if go == waits.len() { fail Problem { msg: "uploading the $what to ${h.label()} didn't work: $why. $again" } }
+                say("$why. Sending the $what again in ${waits[go]} seconds\n")?
+                std.time.sleep(std.time.seconds(waits[go]))
+            },
+        }
+    }
+    let .Some(theirs) = found else { fail Problem { msg: "uploading the $what didn't work" } }
+    let address = cid_text(theirs)
+    match compare(p, ours, theirs)? {
+        .Same => say("Checked: ${h.label()} has exactly your files\n")?,
+        .Recut => say("Checked: ${h.label()} has exactly your files. It cuts them up in its own way, so the address isn't the one above\n")?,
+        .Unknown => {
+            if !accept.contains(address) {
+                fail Problem { msg: "${h.label()} stored the $what at ipfs://$address, and that isn't an address your files give with any settings we know. It may use new ones, or a file may have changed or gone missing. Open a few files at that address. If they're right, run the same command with --accept $address" }
+            }
+            say("Using ipfs://$address because you accepted it. It couldn't be checked from here\n")?
+        },
+    }
+    if h == .Node && !is_pinned(w, address)? { fail Problem { msg: "your node took the $what but isn't keeping it. Look at its log, then try again" } }
+    if h != .Node { remember(build, h, mine, address)? }
+    address
+}
+
+priv fn sizes(seen: Vec<Seen>) -> u64 { let n: u64 = 0; for s in seen { n += s.size }; n }
+
+priv fn megabytes(n: u64) -> str { if n < 100_000 { "under 0.1 MB" } else { "${grouped(n / 1_000_000)}.${n % 1_000_000 / 100_000} MB" } }
+
+priv fn agreed() -> bool needs { std.sys.Stdio } {
+    let typed = std.bytes.Bytes.new()
+    while typed.len() < 100 {
+        let n = std.sys.Stdio.read_in(mut typed) ?? 0
+        if n == 0 { break }
+        let text: Option<str> = try typed.to_str()
+        if text is .Some(t) { if t.contains("\n") { break } }
+    }
+    let text: Option<str> = try typed.to_str()
+    std.text.ascii_lower_str((text ?? "").trim().clone()) == "yes"
+}
+
+/// Upload the images, point the metadata at them, upload that, and say what to give the contract.
+pub fn run_upload(args: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let w = parse_wish(args)?
+    if w.help { say(UPLOAD_USAGE)?; return }
+    let h = w.home ?? likely_home()?
+    let root = root_of(w.config)
+    // Before the slow part, so a missing key shows at once. A dry run needs none.
+    let key = if w.dry { "" } else { read_key(h, w.key_file, root)? }
+    let plan = read_plan(w.config)?
+    let build = std.path.join(root, "build")
+    check_drawn(plan, build)?
+    let images = Parcel { dir: std.path.join(build, "images"), names: image_names(plan.cfg), title: "${plan.cfg.name} images" }
+    let json = Parcel { dir: std.path.join(build, "json"), names: json_names(plan.cfg), title: "${plan.cfg.name} metadata" }
+    check_folder(images.dir, images.names)?
+    let seen = look(images.dir, images.names, CLASSIC)?
+    check_hashes(build, images.names, seen, plan.cfg.size)?
+    check_pictures(plan, root, seen)?
+    let art = folder_link(entries_of(images.names, seen), 1)?
+    let image_cid = cid_text(art.cid)
+    let weight = sizes(seen)
+    say("${plan.cfg.name}: ${grouped(images.names.len())} images (${megabytes(weight)}) and ${grouped(json.names.len())} metadata files\n\n  Images    ipfs://$image_cid\n  Metadata  ipfs://${cid_text(metadata_link(plan, "ipfs://$image_cid")?.cid)}/\n\nGoing to: ${h.label()}\n")?
+    if h != .Node { say("If ${h.label()} cuts files up in another way, it gives other addresses. You'll see them, checked against your files.\n")? }
+    if h == .Pinata && (images.names.len() + json.names.len() > 500 || weight > 1_000_000_000) { say("Pinata's free plan stops at 500 files and 1 GB, so this may need a paid one.\n")? }
+    if h == .Pinata && weight > 15_000_000_000 { say("Pinata advises against sending more than 15 GB at once, and stops at 25 GB.\n")? }
+    if h == .Node { say("Your files are only online while this computer and its node are. Before you reveal, pin both addresses on a service too.\n")? }
+    if w.dry { say("\nThis was a dry run. Nothing was uploaded or changed.\n")?; return }
+    if !w.yes {
+        say("\nAnyone who learns these addresses can open every image and all the metadata, and see which token gets what.\nIPFS can't take a file back. If people are still minting, wait until you're ready to reveal.\n\nUpload now? Type yes: ")?
+        if !agreed() { fail Problem { msg: "stopped. Nothing was uploaded. In a script, use --yes" } }
+    }
+    let at = deliver(w, h, key, images, art.cid, build, "images", w.accept)?
+    set_address(w.config, "ipfs://$at")?
+    let ready = read_plan(w.config)?
+    check_drawn(ready, build)?
+    write_metadata(ready, build)?
+    check_folder(json.dir, json.names)?
+    let ours = folder_link(entries_of(json.names, look(json.dir, json.names, CLASSIC)?), 1)?
+    if ours != metadata_link(plan, "ipfs://$at")? { fail Problem { msg: "the metadata on disk isn't what was just written. Is something else changing \"${json.dir}\"?" } }
+    // An address you accepted for the images can't be the metadata's as well.
+    let others: Vec<str> = []
+    for a in w.accept { if a != at { others.push(a.clone()) } }
+    let done = deliver(w, h, key, json, ours.cid, build, "metadata", others)?
+    say("\nDone. This is the address for your contract:\n\n  ipfs://$done/\n\nWhen you're ready to reveal, run this in BloodMint and paste it under Art:\n\n  blood run owner.main\n")?
+}

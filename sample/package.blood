@@ -1,0 +1,7 @@
+/// Draws the sample layers in layers/, so the collection that comes with BloodLips is made in Blood too.
+Package {
+    name: "sample"
+    version: "0.5.0"
+    entry: "sample.main"
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
+}

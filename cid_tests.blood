@@ -1,0 +1,135 @@
+namespace bloodlips
+
+priv const OLD: Cut = Cut { chunk: 262_144, width: 174, version: 0 }
+
+priv fn shown(l: Link) -> str { cid_text(l.cid) }
+
+/// Bytes that never repeat a block.
+priv fn pattern(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..n { out.push(((k * 31 + k / 251) % 256).to_u8()) }
+    out
+}
+
+/// A folder of files named after their sizes.
+priv fn sized(sizes: [u64], cut: Cut) -> str fails { Problem } {
+    let out: Vec<Entry> = []
+    for n in sizes { out.push(Entry { name: "$n", link: file_link(pattern(n), cut) }) }
+    shown(folder_link(out, cut.version)?)
+}
+
+priv fn numbered(count: u64, cut: Cut) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 1..=count { out.push(Entry { name: "$i.json", link: file_link(std.bytes.of_str("{\"n\":$i}"), cut) }) }
+    out
+}
+
+// Every address below comes from kubo 0.43.1, and ipfs-unixfs-importer 18.0.3 gives the same ones for version 1.
+
+test "empty files and folders" {
+    assert shown(flat_folder([], 1)) == "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354"
+    assert shown(flat_folder([], 0)) == "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn"
+    assert shown(file_link([], CLASSIC)) == "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+    assert shown(file_link([], OLD)) == "QmbFMke1KXqnYyBBWxB74N4c5SBnJMVAiMNRcGu6x1AwQH"
+}
+
+test "files around the edge of a block" {
+    let sizes: Vec<u64> = [0, 1, 127, 128, 262_143, 262_144, 262_145, 524_288, 524_289]
+    assert sized(sizes, CLASSIC)? == "bafybeicqv6dhgq6l3zipn2vjujksvodj3dex7tg7xlphti44oo34bjyvia"
+    assert sized(sizes, OLD)? == "QmVKsxDQ4TLUnizFUvLfZdjZoRa52AoM7GbeKpK8mv97bd"
+}
+
+test "files around the edge of a level of the tree" {
+    // Blocks of 10 bytes, so 174 blocks are 1,740 bytes and 174 times 174 of them are 302,760.
+    let sizes: Vec<u64> = [1740, 1741, 302_760, 302_761, 304_500, 304_501]
+    assert sized(sizes, Cut { chunk: 10, width: 174, version: 1 })? == "bafybeicp2zjzcv7enqszjq3ahckllawffuzwbhjvkc6j24flzrmv3j4pya"
+    assert sized(sizes, Cut { chunk: 10, width: 174, version: 0 })? == "QmYrRbTwXTFWqN5om7fqFbDKKBX9D9CA3YbCu3WVrpScG4"
+    let deep: Vec<u64> = [49, 50, 51, 250, 251, 1250, 1251]
+    assert sized(deep, Cut { chunk: 10, width: 5, version: 1 })? == "bafybeicctf5bjgjbifplu24hzcego2xwzp7degukhryx4hxy3cea44h6c4"
+    assert sized(deep, Cut { chunk: 10, width: 5, version: 0 })? == "QmZZQ797RoRrzhrYsqbwsVuUJneaGrd2uDjhNDncdgteyX"
+}
+
+test "names with odd letters" {
+    let long = ""
+    for _ in 0..200u64 { long.push("x") }
+    let names: Vec<str> = ["a b.png", "é.png", "日本.json", "😀", "%20", "a+b", "\"q\"", "a;b,c", ".hidden", "A", "a", "Z", long]
+    for pair in [(CLASSIC, "bafybeiaaxq2pbifzogtc3aohsfesiswepklrmanfk5wq7tcrbm7srpp3am"), (OLD, "QmbPXZ4paDseQarnQhR6naWWYLJCrgFtzdNvypDptNghzX")] {
+        let (cut, want) = pair.clone()
+        let all: Vec<Entry> = []
+        for n in names { all.push(Entry { name: n.clone(), link: file_link(std.bytes.of_str(n), cut) }) }
+        assert shown(folder_link(all, cut.version)?) == want
+    }
+}
+
+test "big folders are split up" {
+    assert shown(folder_link(numbered(5956, CLASSIC), 1)?) == "bafybeibbw3ogya7m6kec5cwnqxwvqn7ecrpobnmxcsqksa53oowubh7r4m"
+    assert shown(folder_link(numbered(10_000, CLASSIC), 1)?) == "bafybeidopzmjy6oofxtxhbywcqxusp642rwyl4d5sdsjkb72y3cmaacb2e"
+    assert shown(folder_link(numbered(5956, OLD), 0)?) == "QmeMxMGRWMVpT6ZzeoSzNnr3uFTyQU2wHz1bQy7WUxy13D"
+    assert shown(folder_link(numbered(10_000, OLD), 0)?) == "Qma7GpQEZvntc4SC9jneGfS2dBwhBUJs9KVYy9cjoNiNYp"
+}
+
+test "long and short names land in the right place" {
+    let all: Vec<Entry> = []
+    for i in 0..7000u64 {
+        let name = ""
+        for _ in 0..i % 40 { name.push("n") }
+        name.push("$i")
+        all.push(Entry { name, link: file_link([120], CLASSIC) })
+    }
+    assert shown(folder_link(all, 1)?) == "bafybeib7qjtvxvslrqpyidlub4af7pxysk32egeaumaltoaz3nzx42d5dy"
+}
+
+test "a folder splits one byte above 256 KiB, not at it" {
+    // 1,024 names of 220 letters, each with a CID of 36 bytes, are 262,144 exactly.
+    for extra in [0u64, 1] {
+        let all: Vec<Entry> = []
+        for i in 0..1024u64 {
+            let name = pad_zeros(i)
+            while name.len() < 220 + (if i == 0 { extra } else { 0 }) { name.push("x") }
+            all.push(Entry { name, link: file_link([120], CLASSIC) })
+        }
+        assert is_big(all) == (extra == 1)
+        assert shown(folder_link(all, 1)?) == (if extra == 0 { "bafybeiennoprnk6acm3dthbdcntka422pqcb3uhpndjvpvbajopvisikme" } else { "bafybeiackivper5wxlqglbmnbwalx5qmwgyuiodlukzkwxr2n2npticppy" })
+    }
+}
+
+priv fn pad_zeros(i: u64) -> str {
+    let out = "$i"
+    while out.len() < 4 { out = "0$out" }
+    out
+}
+
+test "two files with one name are refused" {
+    let twice: Vec<Entry> = [Entry { name: "a", link: file_link([1], CLASSIC) }, Entry { name: "a", link: file_link([2], CLASSIC) }]
+    let r = try sharded_folder(twice, 1)
+    assert r.is_err()
+}
+
+test "addresses survive being written and read" (seed: u64) {
+    let digest = std.crypto.sha256(std.bytes.of_str("$seed"))
+    let old: Vec<u8> = [0x12, 0x20]
+    let new: Vec<u8> = [1, 0x70, 0x12, 0x20]
+    for b in digest { old.push(b); new.push(b) }
+    assert read_cid(cid_text(old)) == .Some(old) && read_cid(cid_text(new)) == .Some(new)
+}
+
+test "addresses nobody should believe" {
+    let good = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354"
+    assert read_cid(good) is .Some(_)
+    let most = "Qm"
+    for _ in 0..44u64 { most.push("z") }
+    for bad in ["", "b", "Qm", most, good[0..58].clone(), "${good}a", "$good\n", std.text.ascii_upper_str(good), "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku", "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3N0", "${good[0..56].clone()}é=", "https://example.com/ipfs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] { assert read_cid(bad) is .None }
+}
+
+test "reading an address never traps" (seed: u64, raw: [u8; 57]) {
+    let _ = seed
+    // Any bytes at all, as far as they are text, with the starts and lengths that get the furthest.
+    let letters: Vec<u8> = []
+    for b in raw { letters.push(33 + b % 94) }
+    let s = std.text.from_utf8(letters)?
+    let _ = read_cid(s)
+    let _ = read_cid("ba$s")
+    let _ = read_cid("Qm${s[0..44]}")
+    let any: Option<str> = try std.text.from_utf8(raw.to_vec())
+    let _ = read_cid(any ?? "é")
+}

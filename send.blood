@@ -1,0 +1,247 @@
+namespace bloodlips
+
+/// Where a collection can go.
+@derive(Eq, Show, Copy)
+pub enum Home { Node, Pinata, Filebase }
+
+/// The IPFS node on this computer, where its own programs look for it.
+pub const NODE: str = "http://127.0.0.1:5001"
+
+/// A folder on its way out. Only the files named here are sent.
+@derive(Eq, Show)
+pub struct Parcel {
+    dir: str,
+    names: Vec<str>,
+    /// What to call it in the service's own list.
+    title: str,
+}
+
+/// What came of one try.
+@derive(Eq, Show)
+pub enum Outcome {
+    /// The service says it stored the folder, at this address.
+    Stored { cid: Vec<u8> },
+    /// It didn't work, but it might in a moment.
+    Later { why: str },
+    /// It didn't work, and trying again won't help.
+    Refused { why: str },
+}
+
+pub fn home_named(s: str) -> Option<Home> {
+    match s { "local" => .Some(.Node), "pinata" => .Some(.Pinata), "filebase" => .Some(.Filebase), _ => .None }
+}
+
+pub fn Home.label(h: Home) -> str { match h { .Node => "your own IPFS node", .Pinata => "Pinata", .Filebase => "Filebase" } }
+
+/// The environment variable that holds the key. Your own node has none.
+pub fn Home.key_name(h: Home) -> str { match h { .Node => "", .Pinata => "PINATA_JWT", .Filebase => "FILEBASE_TOKEN" } }
+
+/// A node has to be on this computer: its connection isn't encrypted, and nothing asks who is calling.
+pub fn is_local_node(s: str) -> bool {
+    for start in ["http://127.0.0.1:", "http://localhost:", "http://[::1]:"] {
+        if !s.starts_with(start) { continue }
+        let port = s[start.len()..s.len()].clone()
+        for i in 0..port.len() { if port.byte(i) < '0' || port.byte(i) > '9' { return false } }
+        return port.len() > 0 && port.len() < 6
+    }
+    false
+}
+
+/// A key as it must look to go in a header. Anything else could add lines of its own.
+pub fn is_key(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let fine = b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '-' || b == '_' || b == '.' || b == '~' || b == '+' || b == '/' || b == '='
+        if !fine { return false }
+    }
+    s.len() >= 16 && s.len() <= 8192
+}
+
+/// A file name that means the same thing to curl, to a form and to every service.
+pub fn is_plain_name(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !(b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '-' || b == '_' || b == '.') { return false }
+    }
+    s.len() > 0 && s.len() < 200 && !s.starts_with(".")
+}
+
+/// One line of a curl config file.
+priv fn line(mut out: str, key: str, value: str) {
+    out.push("$key = \"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"\n")
+}
+
+/// What every call to curl says first: one host, no redirects, and give up when nothing moves for 15 minutes.
+priv fn opening(h: Home, url: str, key: str, bar: bool) -> str {
+    let out = ""
+    line(mut out, "url", url)
+    line(mut out, "proto", if h == .Node { "=http" } else { "=https" })
+    line(mut out, "max-redirs", "0")
+    line(mut out, "connect-timeout", "30")
+    line(mut out, "speed-limit", "1")
+    line(mut out, "speed-time", "900")
+    line(mut out, "write-out", "\n%{http_code}")
+    out.push(if bar { "progress-bar\n" } else { "silent\n" })
+    if h == .Node { line(mut out, "noproxy", "127.0.0.1,localhost,::1") } else { line(mut out, "header", "Authorization: Bearer $key") }
+    out
+}
+
+/// Everything curl needs to send a folder. It goes to curl's input, never to its arguments, because other
+/// programs on the computer can read those.
+pub fn upload_config(h: Home, node: str, key: str, p: Parcel, bar: bool) -> str {
+    let url = match h {
+        .Node => "$node/api/v0/add?cid-version=1&raw-leaves=true&chunker=size-262144&wrap-with-directory=true&pin=true&progress=false",
+        .Pinata => "https://api.pinata.cloud/pinning/pinFileToIPFS",
+        .Filebase => "https://rpc.filebase.io/api/v0/add?cid-version=1&wrap-with-directory=true",
+    }
+    let out = opening(h, url, key, bar)
+    let folder = if h == .Pinata { "folder/" } else { "" }
+    if h == .Pinata {
+        let title = std.bytes.Bytes.new()
+        std.json.push_str(mut title, p.title)
+        let quoted: Option<str> = try title.to_str()
+        line(mut out, "form-string", "pinataMetadata={\"name\":${quoted ?? "\"collection\""}}")
+        line(mut out, "form-string", "pinataOptions={\"cidVersion\":1}")
+    }
+    for n in p.names { line(mut out, "form", "file=@$n;filename=$folder$n") }
+    out
+}
+
+/// Asks your node whether it keeps a folder.
+pub fn pinned_config(node: str, cid: str) -> str {
+    let out = opening(.Node, "$node/api/v0/pin/ls?arg=$cid&type=recursive", "", false)
+    line(mut out, "request", "POST")
+    out
+}
+
+/// What a service wrote, made safe to show: one short line of plain letters, and never the key.
+pub fn quoted(text: str, key: str) -> str {
+    if key.len() >= 12 { for i in 0..key.len() - 11 { if text.contains(key[i..i + 12]) { return "(its message repeats your key, so it isn't shown)" } } }
+    let out: Vec<u8> = []
+    for i in 0..std.num.min(text.len(), 300) { let b = text.byte(i); out.push(if b < 32 || b > 126 { ' ' } else { b }) }
+    let safe: Option<str> = try std.text.from_utf8(out)
+    (safe ?? "").trim().clone()
+}
+
+/// A text field of a JSON object, or nothing.
+priv fn said(v: std.json.Value, key: str) -> str {
+    let f = v.get_view(key)
+    if f is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+/// The most useful words in an error.
+priv fn complaint(body: str, key: str) -> str {
+    let v: Option<std.json.Value> = try std.json.Value.parse(body.trim())
+    let words = ""
+    if v is .Some(j) {
+        for k in ["Message", "message", "error", "details"] { if words.is_empty() { words = said(j, k) } }
+        if words.is_empty() { if j.get_view("error") is .Some(e) { words = said(e, "details"); if words.is_empty() { words = said(e, "message") }; if words.is_empty() { words = said(e, "reason") } } }
+    }
+    let shown = quoted(if words.is_empty() { body } else { words }, key)
+    if shown.is_empty() { "" } else { ". It said: $shown" }
+}
+
+/// The folder's address in an answer to `add`: one JSON object per line, and the folder is the one without a name.
+priv fn added(body: str, key: str) -> Result<Vec<u8>, str> {
+    let found: Option<Vec<u8>> = .None
+    for row in body.split("\n") {
+        if row.trim().is_empty() { continue }
+        let v: Option<std.json.Value> = try std.json.Value.parse(row)
+        let .Some(j) = v else { return .Err("an answer that isn't JSON") }
+        if said(j, "Type") == "error" { return .Err("an error halfway${complaint(row, key)}") }
+        let named = j.get_view("Name")
+        if !(named is .Some(n) && n.as_str() == .Some("")) { continue }
+        let .Some(cid) = read_cid(said(j, "Hash")) else { return .Err("an address that isn't a folder's") }
+        if found is .Some(before) { if before != cid { return .Err("two different addresses") } }
+        found = .Some(move cid)
+    }
+    let .Some(cid) = found else { return .Err("no address for the folder") }
+    .Ok(move cid)
+}
+
+/// What curl's exit code means for someone waiting for an upload.
+priv fn trouble(h: Home, exit: u64) -> Outcome {
+    if h == .Node && exit == 7 { return .Refused { why: "no IPFS node answers there. Open IPFS Desktop, or run: ipfs daemon" } }
+    match exit {
+        5 | 6 => .Later { why: "couldn't find the server. Are you online?" },
+        7 => .Later { why: "couldn't connect" },
+        28 => .Later { why: "nothing moved for too long" },
+        16 | 18 | 52 | 55 | 56 | 92 => .Later { why: "the connection broke" },
+        26 => .Refused { why: "a file disappeared, or can't be read" },
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 80 | 83 | 90 | 91 => .Refused { why: "couldn't make a safe connection, so nothing was sent" },
+        127 => .Refused { why: "curl isn't installed" },
+        _ => .Refused { why: "curl stopped with error $exit" },
+    }
+}
+
+/// Make sense of an answer. Nothing in it is believed except a well formed address, and that gets checked too.
+pub fn read_answer(h: Home, exit: u64, code: u64, body: str, key: str) -> Outcome {
+    if code >= 300 && code < 400 { return .Refused { why: "it tried to send us to another address. That's never followed, because of your key" } }
+    if code == 401 || code == 403 { return .Refused { why: if h == .Node { "it doesn't allow uploads from here${complaint(body, key)}" } else { "it didn't accept your key${complaint(body, key)}" } } }
+    if code == 408 || code == 429 || code >= 500 { return .Later { why: "it answered with error $code${complaint(body, key)}" } }
+    if code >= 400 { return .Refused { why: "it answered with error $code${complaint(body, key)}" } }
+    if exit != 0 { return trouble(h, exit) }
+    if code != 200 { return .Later { why: "it gave no proper answer" } }
+    if h == .Pinata {
+        let v: Option<std.json.Value> = try std.json.Value.parse(body.trim())
+        let .Some(j) = v else { return .Refused { why: "it gave an answer that isn't JSON" } }
+        let .Some(cid) = read_cid(said(j, "IpfsHash")) else { return .Refused { why: "it gave an address that isn't a folder's" } }
+        return .Stored { cid }
+    }
+    match added(body, key) { .Ok(cid) => .Stored { cid: cid.clone() }, .Err(what) => .Refused { why: "it gave $what" } }
+}
+
+/// `n` with commas: 10,000.
+pub fn grouped(n: u64) -> str {
+    let plain = "$n"
+    let out = ""
+    for i in 0..plain.len() { if i > 0 && (plain.len() - i) % 3 == 0 { out.push(",") }; out.push(plain[i..i + 1]) }
+    out
+}
+
+/// How far along something is, on one line that updates in place. Without a terminal it says nothing.
+pub fn tell(what: str, done: u64, total: u64) needs { std.sys.Stdio } {
+    if !std.sys.Stdio.is_tty(2) { return }
+    let end = if done == total { "\n" } else { "" }
+    let _ = try std.sys.Stdio.write_err_bytes(std.bytes.of_str("\r  $what ${grouped(done)} of ${grouped(total)}$end"))
+}
+
+/// Run curl with these instructions. Gives back its exit code, the HTTP status and the answer.
+/// With `files` above 0 it counts along, because a node answers one line for each file it has added.
+pub fn curl(config: str, dir: str, most: u64, bar: bool, files: u64) -> (u64, u64, str) needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let cmd = std.sys.command("curl")
+    // First, so that a .curlrc can't add redirects, a log or a way around the certificate check.
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "-K")
+    std.sys.arg(mut cmd, "-")
+    std.sys.in_dir(mut cmd, dir)
+    std.sys.Process.ignore_sigpipe()
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = if bar { .Inherit } else { .Null }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { .. } => fail Problem { msg: "can't start curl. Uploading needs it: install curl, then try again" } }
+    // If curl stops early, its exit code says more than the broken pipe does.
+    let _ = try child.write_all(std.bytes.of_str(config))
+    child.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let lines: u64 = 0
+    loop {
+        let n = child.read_stdout_some(mut out) ?? 0
+        if n == 0 { break }
+        if out.len() > most { child.abort(); fail Problem { msg: "the answer was far too long, so the upload was stopped" } }
+        let before = lines
+        for i in seen..out.len() { if out.byte(i) == '\n' { lines += 1 } }
+        seen = out.len()
+        // The folder itself has a line too.
+        if before < files && lines > before { tell("Added", std.num.min(lines, files), files) }
+    }
+    let exit: u64 = match (child.wait() ?? std.sys.Exit.Unknown) { .Code { code } => code.to_u64(), _ => 255 }
+    // The status is the last line: curl adds it after the answer ends.
+    let raw = std.bytes.Bytes.into_vec(move out)
+    let cut = raw.len()
+    while cut > 0 && raw[cut - 1] != '\n' { cut -= 1 }
+    let tail: Option<str> = try std.text.from_utf8(raw.slice(cut, raw.len()))
+    let code: Option<u64> = try std.num.parse_u64(tail ?? "")
+    let body: Option<str> = try std.text.from_utf8(raw.slice(0, if cut > 0 { cut - 1 } else { 0 }))
+    (exit, code ?? 0, body ?? "")
+}

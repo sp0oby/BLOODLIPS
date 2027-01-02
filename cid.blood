@@ -1,0 +1,244 @@
+namespace bloodlips
+
+/// How a service cuts files and folders into blocks. The same files get another address under other settings.
+@derive(Eq, Show, Copy)
+pub struct Cut {
+    /// Bytes per block of a file.
+    chunk: u64,
+    /// Blocks per node above them.
+    width: u64,
+    /// The address format: 1 for `baf...`, 0 for the old `Qm...`.
+    version: u64,
+}
+
+/// What the services we support use: 256 KiB blocks, 174 to a node, a version 1 address.
+pub const CLASSIC: Cut = Cut { chunk: 262_144, width: 174, version: 1 }
+
+/// A file or folder as its parent sees it: the CID's bytes, and the size of every block under it.
+@derive(Eq, Show)
+pub struct Link {
+    cid: Vec<u8>,
+    total: u64,
+}
+
+/// One name in a folder.
+@derive(Eq, Show)
+pub struct Entry {
+    name: str,
+    link: Link,
+}
+
+priv const RAW: u8 = 0x55
+priv const DAG_PB: u8 = 0x70
+
+priv fn address_of(block: [u8], codec: u8, version: u64) -> Vec<u8> {
+    let out: Vec<u8> = if version == 0 { [0x12, 0x20] } else { [1, codec, 0x12, 0x20] }
+    let digest = std.crypto.sha256(block)
+    for b in digest { out.push(b) }
+    out
+}
+
+priv fn put_varint(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left >= 128 { out.push((left % 128 + 128).to_u8()); left = left / 128 }
+    out.push(left.to_u8())
+}
+
+priv fn put_field(mut out: Vec<u8>, tag: u8, bytes: [u8]) {
+    out.push(tag)
+    put_varint(mut out, bytes.len())
+    for b in bytes { out.push(b) }
+}
+
+/// A dag-pb block: the links first, then the data. That order is part of the format.
+priv fn node(links: [Entry], data: [u8], version: u64) -> Link {
+    let block: Vec<u8> = []
+    let total: u64 = 0
+    for l in links {
+        let one: Vec<u8> = []
+        put_field(mut one, 0x0a, l.link.cid)
+        put_field(mut one, 0x12, std.bytes.of_str(l.name))
+        one.push(0x18)
+        put_varint(mut one, l.link.total)
+        put_field(mut block, 0x12, one)
+        total += l.link.total
+    }
+    put_field(mut block, 0x0a, data)
+    Link { cid: address_of(block, DAG_PB, version), total: total + block.len() }
+}
+
+/// The UnixFS record of a file node: its own bytes, if it holds any, and the size of each part below it.
+priv fn file_data(bytes: [u8], size: u64, parts: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = [0x08, 2]
+    if bytes.len() > 0 { put_field(mut out, 0x12, bytes) }
+    out.push(0x18)
+    put_varint(mut out, size)
+    for p in parts { out.push(0x20); put_varint(mut out, p) }
+    out
+}
+
+/// A file's address. Small files are one block. Bigger ones are a tree, filled from the left, with every block
+/// at the same depth.
+pub fn file_link(bytes: [u8], cut: Cut) -> Link requires cut.chunk > 0 && cut.width > 1 {
+    let level: Vec<Entry> = []
+    let sizes: Vec<u64> = []
+    let at: u64 = 0
+    while at < bytes.len() || level.is_empty() {
+        let end = std.num.min(at + cut.chunk, bytes.len())
+        let part = bytes[at..end]
+        let link = if cut.version == 0 { node([], file_data(part, part.len(), []), 0) } else { Link { cid: address_of(part, RAW, 1), total: part.len() } }
+        level.push(Entry { name: "", link })
+        sizes.push(part.len())
+        at = end
+    }
+    while level.len() > 1 {
+        let up: Vec<Entry> = []
+        let up_sizes: Vec<u64> = []
+        let from: u64 = 0
+        while from < level.len() {
+            let to = std.num.min(from + cut.width, level.len())
+            let size: u64 = 0
+            for i in from..to { size += sizes[i] }
+            up.push(Entry { name: "", link: node(level.view_of()[from..to], file_data([], size, sizes.view_of()[from..to]), cut.version) })
+            up_sizes.push(size)
+            from = to
+        }
+        level = move up
+        sizes = move up_sizes
+    }
+    Link { cid: level[0].link.cid.clone(), total: level[0].link.total }
+}
+
+/// A folder in one block, its names in byte order.
+pub fn flat_folder(entries: Vec<Entry>, version: u64) -> Link {
+    let sorted = entries.clone()
+    sorted.sort_by { a: Entry, b: Entry => std.text.cmp(a.name, b.name) }
+    node(sorted, [0x08, 1], version)
+}
+
+/// The first half of MurmurHash3 x64 128 with seed 0: what decides where a name goes in a big folder.
+@overflow(wrap)
+pub fn murmur3(s: [u8]) -> u64 {
+    let c1: u64 = 0x87c37b91114253d5
+    let c2: u64 = 0x4cf5ad432745937f
+    let h1: u64 = 0
+    let h2: u64 = 0
+    let at: u64 = 0
+    while at + 16 <= s.len() {
+        h1 = h1 ^ turn(word(s, at, 8) * c1, 31) * c2
+        h1 = (turn(h1, 27) + h2) * 5 + 0x52dce729
+        h2 = h2 ^ turn(word(s, at + 8, 8) * c2, 33) * c1
+        h2 = (turn(h2, 31) + h1) * 5 + 0x38495ab5
+        at += 16
+    }
+    let left = s.len() - at
+    if left > 8 { h2 = h2 ^ turn(word(s, at + 8, left - 8) * c2, 33) * c1 }
+    if left > 0 { h1 = h1 ^ turn(word(s, at, std.num.min(left, 8)) * c1, 31) * c2 }
+    h1 = h1 ^ s.len()
+    h2 = h2 ^ s.len()
+    h1 += h2
+    h2 += h1
+    mixed(h1) + mixed(h2)
+}
+
+priv fn word(s: [u8], at: u64, n: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..n { out = out | s[at + i].to_u64() << (i * 8) }
+    out
+}
+
+priv fn turn(x: u64, by: u64) -> u64 { x << by | x >> (64 - by) }
+
+@overflow(wrap)
+priv fn mixed(x: u64) -> u64 {
+    let k = (x ^ (x >> 33)) * 0xff51afd7ed558ccd
+    k = (k ^ (k >> 33)) * 0xc4ceb9fe1a85ec53
+    k ^ (k >> 33)
+}
+
+/// A folder too big for one block, as a HAMT: 256 slots, and each name goes in the slot its hash says.
+/// Names that share a slot move to a node of their own, which looks at the next byte of the hash.
+pub fn sharded_folder(entries: Vec<Entry>, version: u64) -> Link fails { Problem } {
+    let all: Vec<(u64, u64)> = []
+    for i in 0..entries.len() { all.push((murmur3(std.bytes.of_str(entries[i].name)), i)) }
+    shard(entries, all, 0, version)?
+}
+
+priv fn shard(entries: Vec<Entry>, mine: Vec<(u64, u64)>, depth: u64, version: u64) -> Link fails { Problem } {
+    if depth > 7 { fail Problem { msg: "two file names can't go in one folder" } }
+    let slots: Vec<Vec<(u64, u64)>> = []
+    for _ in 0..256u64 { slots.push([]) }
+    for m in mine {
+        let (hash, i) = m
+        slots[hash >> (56 - depth * 8) & 255].push((hash, i))
+    }
+    let links: Vec<Entry> = []
+    // One bit per used slot, slot 0 last, without the empty bytes in front.
+    let bits: Vec<u8> = Vec.filled(32, 0)
+    for s in 0..256u64 {
+        if slots[s].is_empty() { continue }
+        bits[31 - s / 8] = bits[31 - s / 8] | (1u64 << s % 8).to_u8()
+        let label = std.text.ascii_upper_str(std.enc.hex_str([s.to_u8()]))
+        if slots[s].len() == 1 {
+            let (_, i) = slots[s][0]
+            links.push(Entry { name: "$label${entries[i].name}", link: entries[i].link.clone() })
+        } else { links.push(Entry { name: label, link: shard(entries, slots[s], depth + 1, version)? }) }
+    }
+    let skip: u64 = 0
+    while skip < 32 && bits[skip] == 0 { skip += 1 }
+    let data: Vec<u8> = [0x08, 5]
+    if skip < 32 { put_field(mut data, 0x12, bits.view_of()[skip..32]) }
+    data.push(0x28)
+    data.push(0x22)
+    data.push(0x30)
+    put_varint(mut data, 256)
+    node(links, data, version)
+}
+
+/// Whether IPFS splits this folder up. It counts the bytes of every name and CID, and splits above 256 KiB.
+pub fn is_big(entries: Vec<Entry>) -> bool {
+    let n: u64 = 0
+    for e in entries { n += e.name.len() + e.link.cid.len() }
+    n > 262_144
+}
+
+/// A folder's address, in one block or split up, as its size asks.
+pub fn folder_link(entries: Vec<Entry>, version: u64) -> Link fails { Problem } {
+    if is_big(entries) { sharded_folder(entries, version)? } else { flat_folder(entries, version) }
+}
+
+priv const BASE58: str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/// A CID as people write it: `baf...`, or `Qm...` for version 0.
+pub fn cid_text(cid: [u8]) -> str {
+    if cid.len() == 0 || cid[0] != 0x12 { return "b${std.text.ascii_lower_str(std.enc.base32_str(cid, .StandardNoPad))}" }
+    let digits: Vec<u64> = []
+    for b in cid {
+        let carry = b.to_u64()
+        for i in 0..digits.len() { carry += digits[i] * 256; digits[i] = carry % 58; carry = carry / 58 }
+        while carry > 0 { digits.push(carry % 58); carry = carry / 58 }
+    }
+    let out = ""
+    for i in 0..digits.len() { let d = digits[digits.len() - 1 - i]; out.push(BASE58[d..d + 1]) }
+    out
+}
+
+/// The bytes of a folder's CID, from text someone else wrote. Only the two kinds we could have made ourselves.
+pub fn read_cid(s: str) -> Option<Vec<u8>> {
+    if s.len() == 59 && s.starts_with("b") {
+        let raw: Option<Vec<u8>> = try std.enc.base32_decode_vec(std.bytes.of_str(std.text.ascii_upper_str(s))[1..59], .StandardNoPad)
+        let .Some(cid) = raw else { return .None }
+        if cid.len() != 36 || cid[0] != 1 || cid[1] != DAG_PB || cid[2] != 0x12 || cid[3] != 0x20 || cid_text(cid) != s { return .None }
+        return .Some(cid)
+    }
+    if s.len() != 46 || !s.starts_with("Qm") { return .None }
+    let cid: Vec<u8> = Vec.filled(34, 0)
+    for i in 0..46u64 {
+        let at: Option<u64> = .None
+        for d in 0..58u64 { if BASE58.byte(d) == s.byte(i) { at = .Some(d) } }
+        let .Some(carry) = at else { return .None }
+        for k in 0..34u64 { let v = cid[33 - k].to_u64() * 58 + carry; cid[33 - k] = (v % 256).to_u8(); carry = v / 256 }
+        if carry > 0 { return .None }
+    }
+    if cid[0] == 0x12 && cid[1] == 0x20 && cid_text(cid) == s { .Some(cid) } else { .None }
+}

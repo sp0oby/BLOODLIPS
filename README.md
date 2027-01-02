@@ -14,16 +14,16 @@
 </div>
 
 > [!WARNING]
-> **BloodLips is early (`0.4.1`) and will change, with no backward compatibility before `1.0`.**
+> **BloodLips is early (`0.5.0`) and will change, with no backward compatibility before `1.0`.**
 > It targets Blood `0.0.30`, which is pre-alpha.
 
 Put your layers in folders, set the odds, and get a finished collection: images, ERC-721 metadata, a rarity table and a provenance hash. The same art, config and seed always deal the same collection.
 
-![Five layers, and the piece they make together](docs/layers.png)
+![Six layers, and the piece they make together](docs/layers.png)
 
-Every combination comes out different. These are the first 18 from the test layers:
+Every combination comes out different. These are the first 18 of O Positive, the sample collection. Its layers are drawn in Blood too, in [`sample/`](sample/draw.blood).
 
-![18 tokens made from the test layers](docs/sample.png)
+![18 blood bags from the sample collection](docs/sample.png)
 
 ## What's inside
 
@@ -34,8 +34,8 @@ Every combination comes out different. These are the first 18 from the test laye
 - **Provenance anyone can check.** Every image is hashed, and `sha256sum` is all it takes to verify.
 - **Errors you can act on.** Misspell a trait and it lists the ones that exist.
 - **Everything marketplaces read.** Traits, numbers, video or 3D, background color, and a file for the collection itself.
-- **Ready for IPFS.** Paste the address of your uploaded images and it finishes the metadata, then tells you what to run next.
-- **No keys.** It never touches a wallet, a private key or the network.
+- **Uploads to IPFS.** One command for your own node, Pinata or Filebase. It works out the address first, then checks that the service got exactly your files.
+- **Offline until you upload.** Nothing else touches the network, and nothing here touches a wallet or a private key.
 
 ## The kit
 
@@ -47,7 +47,7 @@ Every combination comes out different. These are the first 18 from the test laye
 
 Start here if you have art to generate. When the collection is drawn, [Launch](#launch) takes you to a live mint.
 
-You also need an IPFS service for the art, a browser wallet, and any static web host.
+You also need an IPFS node or service for the art, `curl` to upload it, a browser wallet, and any static web host.
 
 ## Quick start
 
@@ -66,7 +66,7 @@ You also need an IPFS service for the art, a browser wallet, and any static web 
 
    If you get a newer Blood than `0.0.30`, that's fine. This repo asks for `0.0.30`, and Blood offers to download it. Say yes, or run `blood toolchain install 0.0.30`.
 
-2. Fork this repo, clone your fork, and draw the test collection:
+2. Fork this repo, clone your fork, and draw the sample collection:
 
    ```sh
    git clone https://github.com/YOUR_NAME/BLOODLIPS
@@ -173,18 +173,18 @@ Name traits as `Layer/Name`, without the weight.
 
 ```toml
 [[forbid]]                  # never on the same token
-trait = "Paper/Graph"
-with = ["Key/Grid", "Key/Lines"]
+trait = "Back/Horns"
+with = ["Extra/Crown", "Extra/Headphones"]
 
 [[exact]]                   # exactly this many, whatever the weight says
-trait = "Key/Registration"
+trait = "Extra/Crown"
 count = 3
 
 [[one_of_one]]              # a finished PNG that takes one token
-file = "one-of-ones/color-bars.png"
-name = "Color Bars"
+file = "one-of-ones/golden.png"
+name = "Golden"
 id = 8                      # optional: random without it
-traits = { "Key" = "Color Bars" }
+traits = { "Blood" = "Golden" }
 ```
 
 Weights are odds, not quotas, so a 10% trait lands near 10%. Rules shift the odds too. Use `[[exact]]` where the number matters. If the rules can't all be met, BloodLips says what doesn't fit and stops before drawing.
@@ -194,24 +194,24 @@ Weights are odds, not quotas, so a 10% trait lands near 10%. Rules shift the odd
 From a folder of art to a live mint:
 
 1. **Draw it.** `blood run -- build`
-2. **Upload the images.** Put the folder `build/images` on IPFS with any service that takes folders, such as Pinata. You get back an address that starts with `baf` or `Qm`, called a CID.
-3. **Paste it in.** This puts the address in `bloodlips.toml` and in every metadata file, without drawing anything again:
+2. **Upload it.** To your own IPFS node, or with a key from Pinata or Filebase in `PINATA_JWT` or `FILEBASE_TOKEN`:
 
    ```sh
-   blood run -- metadata ipfs://YOUR_IMAGES_CID
+   blood run -- upload --dry-run       # shows both addresses, uploads nothing
+   blood run -- upload --to pinata     # or local, or filebase
    ```
 
-   The bare CID or a gateway link works too. So does a plain `https://` address, if you host the images yourself.
+   It uploads the images, writes their address into the metadata, uploads that too, and prints the address for your contract. Anyone who learns it sees the whole collection, so wait until you're ready to reveal. Details are in [docs/upload.md](docs/upload.md).
 
-4. **Upload the metadata.** Put the folder `build/json` on IPFS the same way. You get a second CID. Leave everything in the folder: `collection.json` tells marketplaces about your collection.
-5. **Tell your contract.** In [BloodMint](https://github.com/sp0oby/BLOODMINT), paste the second address into the owner page and press "Reveal the art". Any other ERC-721 works if its `tokenURI` adds the token's number and `.json` to that address.
+   By hand: upload `build/images`, run `blood run -- metadata ipfs://YOUR_IMAGES_CID`, then upload `build/json`.
 
-6. **Open the mint.** BloodMint is the page for it. After someone mints, it shows them the piece they got.
-7. **Add the gallery.** Once the art is revealed, copy `build/gallery.json` into BloodMint. People can then filter the collection by trait and sort it by rarity. Not before the reveal: it says which piece is which.
+3. **Tell your contract.** In [BloodMint](https://github.com/sp0oby/BLOODMINT), paste the address into the owner page and press "Reveal the art". Any other ERC-721 works if its `tokenURI` adds the token's number and `.json` to that address.
+4. **Open the mint.** BloodMint is the page for it. After someone mints, it shows them the piece they got.
+5. **Add the gallery.** Once the art is revealed, copy `build/gallery.json` into BloodMint. People can then filter the collection by trait and sort it by rarity. Not before the reveal: it says which piece is which.
 
    ![BloodMint's gallery, with a filter for each trait](docs/gallery.png)
 
-If you change a trait or the seed after step 1, `metadata` notices that the images no longer match and stops.
+If you change a trait or the seed after step 1, `upload` and `metadata` notice that the images no longer match, and stop.
 
 ### Prove nothing was swapped
 
@@ -238,13 +238,13 @@ sha256sum hashes.txt
 
 ## Benchmarks
 
-100 tokens at 1024 x 1024 from the included test layers, on a 2-core Linux cloud machine:
+100 tokens at 1024 x 1024 from the included layers, on a 2-core Linux cloud machine:
 
 | | Time |
 | --- | --- |
-| BloodLips, compiled with `--release` | 1.6 s |
-| BloodLips, `blood run` | 7 s |
-| HashLips 1.1.1 on Node 22 | 9 to 11 s |
+| BloodLips, compiled with `--release` | 1 to 2.5 s |
+| BloodLips, `blood run` | 6 s |
+| HashLips 1.1.1 on Node 22 | 8 to 11 s |
 
 BloodLips uses every core and HashLips uses one. HashLips ran with `canvas` 3, because the older version it asks for wouldn't install there. Run your own art before you quote a number.
 
@@ -272,6 +272,12 @@ The tests cover the rules, the seed, the blending math and the config errors.
 No code is copied from other Blood projects.
 
 ## Changelog
+
+**0.5.0**
+
+- `upload` puts the collection on your own IPFS node, Pinata or Filebase, and checks that every file arrived.
+- A new sample collection, O Positive. `blood run sample.main` draws its layers, in Blood.
+- Your collection deals exactly the same as before.
 
 **0.4.1**
 
@@ -304,4 +310,4 @@ No code is copied from other Blood projects.
 
 ## License
 
-[MIT](LICENSE), including the test layers. Not affiliated with HashLips or Anomaly.
+[MIT](LICENSE), including the sample layers. Not affiliated with HashLips or Anomaly.

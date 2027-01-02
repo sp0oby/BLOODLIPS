@@ -15,8 +15,8 @@ BloodLips turns folders of PNG layers into an NFT collection: images, metadata, 
 3. `blood run -- check` shows how often each trait comes up. Show the person, and change the weights until they're happy.
 4. `blood run -- preview` draws `preview.png`. Look at it yourself. Check that layers line up, nothing is hidden behind something else, and no pair of traits clashes. Use `[[forbid]]` for pairs that do.
 5. `blood run -- build` draws everything into `build/`.
-6. The person uploads `build/images` to IPFS and gives you the address. Then `blood run -- metadata ADDRESS`.
-7. The person uploads `build/json`. That second address goes to the contract.
+6. `blood run -- upload --dry-run` shows both addresses without going online. Show the person.
+7. `blood run -- upload --to local`, `pinata` or `filebase` uploads everything. Only run it when the person asks for exactly that, because IPFS can't take a file back. Don't add `--yes` unless they agreed to the warning. Never ask for their key, read it or print it: they set `PINATA_JWT` or `FILEBASE_TOKEN` themselves. Don't use `--accept` without asking.
 8. Once the art is revealed on chain, `build/gallery.json` can go into BloodMint. Not before: it says which piece is which.
 
 [BloodMint](https://github.com/sp0oby/BLOODMINT) has the contract and the page, and its own `AGENTS.md`.
@@ -29,7 +29,11 @@ BloodLips turns folders of PNG layers into an NFT collection: images, metadata, 
 | Who gets which traits | `deal.blood`, `rng.blood` |
 | Drawing and blending | `blend.blood`, `studio.blood` |
 | What goes in the JSON | `metadata.blood` |
+| The upload, its questions and checks | `upload.blood` |
+| Talking to the services through `curl` | `send.blood` |
+| IPFS addresses | `cid.blood` |
 | The commands | `main.blood` |
+| The sample layers | `sample/draw.blood` |
 
 ## Rules
 
@@ -37,7 +41,8 @@ BloodLips turns folders of PNG layers into an NFT collection: images, metadata, 
 - After step 5, don't change a trait, a weight, a rule, the size or the seed without building again. `metadata` refuses if they don't match.
 - Each `build` replaces the last. Copy `build/` somewhere safe before building again if the person might want it.
 - Don't edit files in `build/` by hand. Change the config and run the command.
-- Don't upload anything or run `cast` unless the person asks for exactly that.
+- Don't upload anything unless the person asks for exactly that.
+- `check`, `preview`, `build` and `metadata` must stay offline. In `main.blood`, `run` has no `Process` or `Net` in its `needs`. Don't add them.
 - If you change how tokens are dealt, every existing collection changes too. The test "the random stream never changes" is there to stop that.
 
 ## Check your work

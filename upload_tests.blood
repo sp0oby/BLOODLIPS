@@ -1,0 +1,316 @@
+namespace bloodlips
+
+priv const SECRET: str = "eyJhbGciOiJIUzI1NiJ9.dGhpcyBpcyBub3QgYSBrZXk.c2lnbmF0dXJl"
+priv const GOOD: str = "bafybeiczsscdsbs7ffqz55asqdf3smv6klcw3gofszvwlyarci47bgf354"
+
+priv fn parcel() -> Parcel { Parcel { dir: "build/images", names: ["1.png", "2.png"], title: "My \"best\"\nart" } }
+
+test "the key only ever goes to its own service" {
+    for h in [Home.Pinata, Home.Filebase] {
+        let c = upload_config(h, NODE, SECRET, parcel(), false)
+        let urls: u64 = 0
+        let keys: u64 = 0
+        for l in c.split("\n") {
+            if l.starts_with("url") { urls += 1; assert l == (if h == .Pinata { "url = \"https://api.pinata.cloud/pinning/pinFileToIPFS\"" } else { "url = \"https://rpc.filebase.io/api/v0/add?cid-version=1&wrap-with-directory=true\"" }) }
+            if l.contains(SECRET) { keys += 1; assert l == "header = \"Authorization: Bearer $SECRET\"" }
+        }
+        assert urls == 1 && keys == 1
+        assert c.contains("proto = \"=https\"\n") && c.contains("max-redirs = \"0\"\n") && !c.contains("location") && !c.contains("insecure")
+    }
+    // Your own node gets no key, even if there is one.
+    assert !upload_config(.Node, NODE, SECRET, parcel(), false).contains(SECRET)
+}
+
+test "a title can't add a setting" {
+    let c = upload_config(.Pinata, NODE, SECRET, parcel(), false)
+    let rows = c.split("\n")
+    assert rows.contains("form-string = \"pinataMetadata={\\\"name\\\":\\\"My \\\\\\\"best\\\\\\\"\\\\nart\\\"}\"")
+    for l in rows { assert l.is_empty() || l == "silent" || l.contains(" = \"") && l.ends_with("\"") }
+}
+
+test "only the files it names are sent" {
+    let sent: Vec<str> = []
+    for l in upload_config(.Filebase, NODE, SECRET, parcel(), false).split("\n") { if l.starts_with("form") { sent.push(l.clone()) } }
+    assert sent == ["form = \"file=@1.png;filename=1.png\"", "form = \"file=@2.png;filename=2.png\""]
+}
+
+test "keys, nodes and names that are refused" {
+    assert is_key(SECRET) && is_key("QUJDREVGR0hJSktMTU5PUA==")
+    for bad in ["", "short", "$SECRET\nurl = x", "$SECRET\"", "$SECRET ", "${SECRET}é"] { assert !is_key(bad) }
+    for good in [NODE, "http://localhost:5001", "http://[::1]:5001"] { assert is_local_node(good) }
+    for bad in ["", "http://127.0.0.1", "http://127.0.0.1:", "http://127.0.0.1:5001/x", "http://127.0.0.1:50@evil.example", "http://127.0.0.1.evil.example:80", "https://ipfs.example:5001", "http://10.0.0.2:5001", "http://127.0.0.1:123456"] { assert !is_local_node(bad) }
+    assert is_plain_name("1.png") && is_plain_name("_metadata.json")
+    for bad in ["", ".env", "..", "a/b", "../gallery.json", "a;type=x", "a\"b", "a b", "é.png", "a\nb"] { assert !is_plain_name(bad) }
+}
+
+priv fn refused(o: Outcome, words: str) -> bool { match o { .Refused { why } => why.contains(words), _ => false } }
+
+priv fn later(o: Outcome, words: str) -> bool { match o { .Later { why } => why.contains(words), _ => false } }
+
+test "answers are only believed when they hold an address" {
+    let cid = read_cid(GOOD) ?? []
+    assert read_answer(.Pinata, 0, 200, "{\"IpfsHash\":\"$GOOD\",\"PinSize\":1}", SECRET) == .Stored { cid: cid.clone() }
+    assert read_answer(.Filebase, 0, 200, "{\"Name\":\"1.png\",\"Hash\":\"x\"}\n{\"Name\":\"\",\"Hash\":\"$GOOD\"}\n", SECRET) == .Stored { cid: cid.clone() }
+    for bad in ["", "{}", "[]", "null", "{\"IpfsHash\":7}", "{\"IpfsHash\":\"\"}", "{\"IpfsHash\":\"$GOOD/../x\"}", "<html>", "{\"IpfsHash\":\"$GOOD\""] {
+        assert read_answer(.Pinata, 0, 200, bad, SECRET) is .Refused { .. }
+        assert read_answer(.Node, 0, 200, bad, "") is .Refused { .. }
+    }
+    // A name without its folder, two folders, and an error after a good line.
+    assert refused(read_answer(.Node, 0, 200, "{\"Name\":\"1.png\",\"Hash\":\"$GOOD\"}", ""), "no address")
+    assert refused(read_answer(.Node, 0, 200, "{\"Name\":\"\",\"Hash\":\"$GOOD\"}\n{\"Name\":\"\",\"Hash\":\"QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn\"}", ""), "two different")
+    assert refused(read_answer(.Node, 0, 200, "{\"Name\":\"\",\"Hash\":\"$GOOD\"}\n{\"Message\":\"disk full\",\"Type\":\"error\"}", ""), "disk full")
+}
+
+test "what is worth another try" {
+    for code in [408u64, 429, 500, 502, 503, 504] { assert read_answer(.Pinata, 0, code, "", SECRET) is .Later { .. } }
+    for exit in [6u64, 7, 18, 28, 52, 55, 56] { assert read_answer(.Pinata, exit, 0, "", SECRET) is .Later { .. } }
+    for code in [400u64, 401, 402, 403, 404, 413] { assert read_answer(.Pinata, 0, code, "", SECRET) is .Refused { .. } }
+    // A refusal that arrives while the files are still going out breaks the connection too. The refusal counts.
+    assert refused(read_answer(.Pinata, 55, 401, "", SECRET), "key")
+    assert refused(read_answer(.Pinata, 60, 0, "", SECRET), "safe connection")
+    assert refused(read_answer(.Node, 7, 0, "", ""), "ipfs daemon")
+    for code in [301u64, 302, 307, 308] { assert refused(read_answer(.Pinata, 0, code, "{\"IpfsHash\":\"$GOOD\"}", SECRET), "never followed") }
+    // Half an answer isn't one, even when the half looks fine.
+    assert later(read_answer(.Pinata, 18, 200, "{\"IpfsHash\":\"$GOOD\"}", SECRET), "broke")
+}
+
+test "a service's words are cleaned, and never repeat the key" {
+    assert quoted("bad\u{1b}[2J\nthing", SECRET) == "bad [2J thing"
+    for leak in [SECRET.clone(), "token $SECRET!", "part ${SECRET[20..40]} of it"] { let s = quoted(leak, SECRET); assert !s.contains(SECRET[20..32]) && s.contains("repeats your key") }
+    let long = ""
+    for _ in 0..1000u64 { long.push("é") }
+    assert quoted(long, SECRET).len() <= 300
+    assert refused(read_answer(.Pinata, 0, 401, "{\"error\":{\"reason\":\"INVALID\",\"details\":\"no such key $SECRET\"}}", SECRET), "repeats your key")
+}
+
+test "no answer traps" (seed: u64, raw: [u8; 48], code: u64, exit: u64) {
+    let _ = seed
+    let text: Option<str> = try std.text.from_utf8(raw.to_vec())
+    let letters: Vec<u8> = []
+    for b in raw { letters.push(32 + b % 95) }
+    let body = text ?? std.text.from_utf8(letters)?
+    for h in [Home.Node, Home.Pinata, Home.Filebase] {
+        let _ = read_answer(h, exit % 300, code % 700, body, SECRET)
+        let _ = read_answer(h, 0, 200, "{\"Name\":\"\",\"IpfsHash\":\"$body\",\"Hash\":\"$body\"}", SECRET)
+    }
+}
+
+priv fn wish_error(args: Vec<str>) -> str { try { let _ = parse_wish(args)?; "" } catch { Problem { msg } => msg } }
+
+test "settings are checked, and a key on the command line isn't repeated" {
+    assert wish_error(["upload", "--to", "pinata", "--yes"]) == ""
+    assert wish_error(["upload", "--yes"]).contains("--yes needs --to")
+    assert wish_error(["upload", "--to", "infura"]).contains("local, pinata or filebase")
+    assert wish_error(["upload", "--to"]).contains("needs a value")
+    assert wish_error(["upload", "--node", "https://ipfs.example"]).contains("on this computer")
+    assert wish_error(["upload", "--accept", "hello"]).contains("CID")
+    for args in [["upload", "--key", SECRET.clone()], ["upload", "--yes", SECRET.clone()], ["upload", "--yes", "--key=$SECRET"]] { let said = wish_error(args.to_vec()); assert !said.is_empty() && !said.contains("eyJ") }
+}
+
+/// A finished build of a tiny collection in a new folder.
+priv fn small_build(dir: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem, std.sys.IoError, image.Error } {
+    std.sys.Fs.make_dir_all("$dir/layers/Back")?
+    for i in 0..4u64 {
+        let px: Vec<u8> = [(i * 60).to_u8(), 9, 9, 255]
+        std.sys.Fs.write("$dir/layers/Back/T$i.png", image.png_encode(image.Image { w: 1, h: 1, pixels: move px })?)?
+    }
+    std.sys.Fs.write("$dir/bloodlips.toml", std.bytes.of_str("name = \"Small\"\nsize = 3\nseed = \"hush\"\n[[layer]]\nfolder = \"Back\"\n[collection]\nimage = \"layers/Back/T1.png\"\n"))?
+    run_build("$dir/bloodlips.toml")?
+}
+
+/// What `upload` says when it stops. A working `curl` would be needed to get any further.
+priv fn upload_error(dir: str, more: Vec<str>) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let args: Vec<str> = ["upload", "--config", "$dir/bloodlips.toml"]
+    for m in more { args.push(m.clone()) }
+    try { run_upload(args)?; "" } catch { Problem { msg } => msg }
+}
+
+test "a dry run changes nothing and says what will happen" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Process.Test } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        small_build(dir)?
+        let before = std.sys.Fs.read_text("$dir/bloodlips.toml")?
+        std.sys.Stdio.Capture.clear_stdout()
+        assert upload_error(dir, ["--dry-run", "--to", "pinata"]) == ""
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("4 images") && out.contains("5 metadata files") && out.contains("Going to: Pinata") && out.contains("Nothing was uploaded")
+        assert !out.contains("hush")
+        assert std.sys.Fs.read_text("$dir/bloodlips.toml")? == before && !std.sys.Fs.exists("$dir/build/upload.txt")?
+        // The address it shows for the metadata is the one the files get.
+        let plan = read_plan("$dir/bloodlips.toml")?
+        let told = metadata_link(plan, "ipfs://$GOOD")?
+        set_address("$dir/bloodlips.toml", "ipfs://$GOOD")?
+        let ready = read_plan("$dir/bloodlips.toml")?
+        write_metadata(ready, "$dir/build")?
+        let names = json_names(ready.cfg)
+        assert folder_link(entries_of(names, look("$dir/build/json", names, CLASSIC)?), 1)? == told
+    }
+}
+
+test "it stops before uploading when something is off" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Process.Test } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        small_build(dir)?
+        // No key, a key inside the project, and a key others can read.
+        assert upload_error(dir, ["--to", "pinata"]).contains("PINATA_JWT")
+        std.sys.Fs.write("$dir/key", std.bytes.of_str(SECRET))?
+        assert upload_error(dir, ["--to", "pinata", "--key-file", "$dir/key"]).contains("inside the project")
+        let k = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move k) }
+        let keys = k.path().clone()
+        write_public("$keys/key", std.bytes.of_str(SECRET))?
+        assert upload_error(dir, ["--to", "pinata", "--key-file", "$keys/key"]).contains("chmod 600")
+        std.sys.Fs.write("$keys/safe", std.bytes.of_str("$SECRET\n"))?
+        // Then the question. Silence is a no.
+        assert upload_error(dir, ["--to", "pinata", "--key-file", "$keys/safe"]).contains("Nothing was uploaded")
+        std.sys.Stdio.Capture.feed_text("y\n")
+        assert upload_error(dir, ["--to", "local"]).contains("Nothing was uploaded")
+        assert !std.sys.Stdio.Capture.stdout_text()?.contains(SECRET)
+        std.sys.Fs.write("$keys/bad", std.bytes.of_str("$SECRET\nurl = \"https://evil.example\""))?
+        assert upload_error(dir, ["--to", "pinata", "--key-file", "$keys/bad"]).contains("doesn't look like a key")
+        std.sys.Env.Test.set("PINATA_JWT", SECRET)
+        std.sys.Env.Test.set("FILEBASE_TOKEN", SECRET)
+        assert upload_error(dir, []).contains("Add --to")
+        // A hidden file stays behind. Anything else stops it.
+        std.sys.Fs.write("$dir/build/images/.DS_Store", [1])?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]) == ""
+        std.sys.Fs.write("$dir/build/images/gallery.json", [1])?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]).contains("didn't make: \"gallery.json\"")
+        std.sys.Fs.remove("$dir/build/images/gallery.json")?
+        let first = std.sys.Fs.read("$dir/build/images/1.png")?
+        std.sys.Fs.write("$dir/build/images/1.png", std.sys.Fs.read("$dir/build/images/2.png")?)?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]).contains("isn't the image that was drawn")
+        std.sys.Fs.remove("$dir/build/images/1.png")?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]).contains("is missing")
+        std.sys.Fs.write("$dir/build/images/1.png", first)?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]) == ""
+    }
+}
+
+test "another way of cutting files up is recognized, and a missing file isn't" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        let bytes: Vec<u8> = Vec.filled(300_000, 7)
+        std.sys.Fs.write("$dir/1.png", bytes.clone())?
+        std.sys.Fs.write("$dir/2.png", [1, 2])?
+        let p = Parcel { dir: dir.clone(), names: ["1.png", "2.png"], title: "" }
+        let ours = folder_link(entries_of(p.names, look(dir, p.names, CLASSIC)?), 1)?
+        assert compare(p, ours.cid, ours.cid)? == .Same
+        for cut in [Cut { chunk: 1_048_576, width: 1024, version: 1 }, Cut { chunk: 262_144, width: 174, version: 0 }] {
+            let theirs = entries_of(p.names, look(dir, p.names, cut)?)
+            assert compare(p, ours.cid, flat_folder(theirs, cut.version).cid)? == .Recut
+            assert compare(p, ours.cid, sharded_folder(theirs, cut.version)?.cid)? == .Recut
+        }
+        let fewer: Vec<Entry> = [Entry { name: "1.png", link: file_link(bytes, CLASSIC) }]
+        assert compare(p, ours.cid, flat_folder(fewer, 1).cid)? == .Unknown
+        assert compare(p, ours.cid, read_cid(GOOD) ?? [])? == .Unknown
+    }
+}
+
+test "what went up before is remembered for exactly those files" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        assert earlier(dir, .Pinata, "one") is .None
+        remember(dir, .Pinata, "one", GOOD)?
+        remember(dir, .Filebase, "one", "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn")?
+        remember(dir, .Pinata, "one", GOOD)?
+        assert earlier(dir, .Pinata, "one") == read_cid(GOOD) && earlier(dir, .Pinata, "two") is .None
+        assert std.sys.Fs.read_text("$dir/upload.txt")?.split("\n").len() == 3
+        // Someone edited it into nonsense: then it knows nothing.
+        std.sys.Fs.write("$dir/upload.txt", std.bytes.of_str("Pinata one https://evil.example\n"))?
+        assert earlier(dir, .Pinata, "one") is .None
+    }
+}
+
+test "numbers people can read" {
+    assert grouped(0) == "0" && grouped(999) == "999" && grouped(1000) == "1,000" && grouped(1234567) == "1,234,567"
+    assert megabytes(10) == "under 0.1 MB" && megabytes(3_450_000) == "3.4 MB"
+}
+
+test "the list of earlier uploads can't name an address of its own" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Process.Test } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        small_build(dir)?
+        let plan = read_plan("$dir/bloodlips.toml")?
+        let p = Parcel { dir: "$dir/build/images", names: image_names(plan.cfg), title: "" }
+        let ours = folder_link(entries_of(p.names, look(p.dir, p.names, CLASSIC)?), 1)?.cid
+        // It came with the folder, and says these images are already up somewhere else.
+        remember("$dir/build", .Pinata, cid_text(ours), GOOD)?
+        let none: Vec<str> = []
+        // No curl here, so going on to upload is an error.
+        let went = try { deliver(Wish {}, .Pinata, SECRET, p, ours, "$dir/build", "images", none)? } catch { Problem { msg } => msg }
+        assert went != GOOD && !went.is_empty()
+        // Accepted by hand, and the real one.
+        assert deliver(Wish {}, .Pinata, SECRET, p, ours, "$dir/build", "images", [GOOD.clone()])? == GOOD
+        remember("$dir/build", .Pinata, cid_text(ours), cid_text(ours))?
+        assert deliver(Wish {}, .Pinata, SECRET, p, ours, "$dir/build", "images", none)? == cid_text(ours)
+    }
+}
+
+test "files that change during an upload aren't called yours" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, std.sys.Stdio.Capture } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        std.sys.Fs.write("$dir/1.png", [1])?
+        let p = Parcel { dir: dir.clone(), names: ["1.png"], title: "" }
+        let ours = folder_link(entries_of(p.names, look(dir, p.names, CLASSIC)?), 1)?.cid
+        std.sys.Fs.write("$dir/1.png", [2])?
+        for version in [0u64, 1] {
+            let theirs = flat_folder(entries_of(p.names, look(dir, p.names, Cut { chunk: 262_144, width: 174, version })?), version).cid
+            let said = try { "${compare(p, ours, theirs)?}" } catch { Problem { msg } => msg }
+            assert said.contains("changed")
+        }
+    }
+}
+
+test "only pictures go up as the collection's picture" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.tasks.PoolTasks, std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Process.Test } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        small_build(dir)?
+        // Another picture under that name, which hashes.txt doesn't cover.
+        std.sys.Fs.write("$dir/build/images/collection.png", std.sys.Fs.read("$dir/layers/Back/T2.png")?)?
+        assert upload_error(dir, ["--dry-run", "--to", "local"]).contains("isn't the picture in your config")
+        // The config itself, with its seed.
+        let text = std.sys.Fs.read_text("$dir/bloodlips.toml")?
+        std.sys.Fs.write("$dir/bloodlips.toml", std.bytes.of_str(text.replace("layers/Back/T1.png", "bloodlips.toml")))?
+        let said = try { run_build("$dir/bloodlips.toml")?; "" } catch { Problem { msg } => msg }
+        assert said.contains("isn't a picture") && !std.sys.Fs.exists("$dir/build/images/collection.toml")?
+    }
+    for good in ["GIF89a", "RIFF0000WEBPVP8 ", "<svg xmlns='x'/>", "<?xml version='1.0'?>\n<svg/>", "0000ftypavif"] { assert is_picture(std.bytes.of_str(good)) }
+    for bad in ["", "<", "seed = \"<svg\"", "-----BEGIN PRIVATE KEY-----", "RIFF0000WAVE", "<?xml version='1.0'?><plist/>"] { assert !is_picture(std.bytes.of_str(bad)) }
+}
+
+test "the config is replaced in one step, and keeps its permissions and its link" {
+    provide { std.sys.SystemFs } {
+        let t = std.test.TempDir.new_in("/tmp", "bloodlips")?
+        defer { std.test.TempDir.close_quiet(move t) }
+        let dir = t.path().clone()
+        write_public("$dir/real.toml", std.bytes.of_str("image_base = \"ipfs://REPLACE_ME\"\nseed = \"hush\"\n"))?
+        std.sys.Fs.symlink("real.toml", "$dir/bloodlips.toml")?
+        let before = std.sys.Fs.stat("$dir/real.toml")?
+        set_address("$dir/bloodlips.toml", "ipfs://$GOOD")?
+        let after = std.sys.Fs.stat("$dir/real.toml")?
+        // Written in place, a crash or a full disk would leave half of it, and the seed is nowhere else.
+        assert after.inode != before.inode && after.mode == before.mode
+        assert std.sys.Fs.read_link("$dir/bloodlips.toml")? == "real.toml"
+        assert std.sys.Fs.read_text("$dir/bloodlips.toml")? == "image_base = \"ipfs://$GOOD\"\nseed = \"hush\"\n"
+    }
+}
+
+test "a key after upload isn't repeated, wherever upload stands" {
+    let out = parse_args(["--config", "x.toml", "upload", "--key=$SECRET"])?
+    assert out.verb == "upload"
+}

@@ -1,0 +1,5 @@
+/// The `bloodlips` command, and the program that drew the sample layers.
+Workspace {
+    members: [".", "sample"]
+    toolchain: "0.0.30"
+}

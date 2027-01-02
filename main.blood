@@ -9,6 +9,9 @@ priv const USAGE: str = "BloodLips: layered art in, a finished NFT collection ou
   blood run -- metadata ADDRESS
                           point the metadata at your uploaded images: ipfs://..., a CID or a web address
 
+  blood run -- upload     put the images and the metadata on IPFS, and get the address for your contract
+                          (the only command that goes online: see blood run -- upload --help)
+
   --config FILE   the config to use (default: bloodlips.toml)
   --count N       how many tokens preview draws (1 to 400)
 "
@@ -25,6 +28,8 @@ priv fn parse_args(args: Vec<str>) -> Args fails { Problem } {
     let out = Args { verb: "", config: "bloodlips.toml", count: 25, address: "" }
     let i: u64 = 0
     while i < args.len() {
+        // `run` only says to put it first. What follows could be a key, so it isn't looked at, or repeated.
+        if out.verb == "upload" { break }
         let a = args[i].clone()
         if a == "--config" || a == "--count" {
             if i + 1 >= args.len() { fail Problem { msg: "$a needs a value" } }
@@ -39,7 +44,7 @@ priv fn parse_args(args: Vec<str>) -> Args fails { Problem } {
             continue
         }
         if out.verb == "metadata" && out.address.is_empty() && !a.starts_with("--") { out.address = move a; i += 1; continue }
-        if !out.verb.is_empty() || a.starts_with("--") && a != "--help" { fail Problem { msg: "I don't know what \"$a\" means here. Use check, preview, build or metadata" } }
+        if !out.verb.is_empty() || a.starts_with("--") && a != "--help" { fail Problem { msg: "I don't know what \"$a\" means here. Use check, preview, build, metadata or upload" } }
         out.verb = move a
         i += 1
     }
@@ -108,6 +113,17 @@ priv fn check_ones(plan: Plan, root: str) needs { std.sys.Fs } fails { Problem }
     let _ = collection_pictures(plan, root)?
 }
 
+/// Whether this is a picture, by how it starts and not by its name.
+pub fn is_picture(b: [u8]) -> bool {
+    if b.len() < 4 { return false }
+    if b[0..4] == [0x89, 'P', 'N', 'G'] || b[0..3] == [0xff, 0xd8, 0xff] || b[0..4] == std.bytes.of_str("GIF8") { return true }
+    if b.len() >= 12 && (b[0..4] == std.bytes.of_str("RIFF") && b[8..12] == std.bytes.of_str("WEBP") || b[4..12] == std.bytes.of_str("ftypavif")) { return true }
+    let read: Option<str> = try std.text.from_utf8_slice(b)
+    let .Some(text) = read else { return false }
+    let s = text.trim()
+    s.starts_with("<svg") || (s.starts_with("<?xml") || s.starts_with("<!--")) && s.contains("<svg")
+}
+
 /// The collection's own pictures, as the names they'll have next to the tokens' images, and their bytes.
 priv fn collection_pictures(plan: Plan, root: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { Problem } {
     let out: Vec<(str, Vec<u8>)> = []
@@ -116,25 +132,32 @@ priv fn collection_pictures(plan: Plan, root: str) -> Vec<(str, Vec<u8>)> needs 
         if source.is_empty() { continue }
         let path = std.path.join(root, source)
         let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Problem { msg: "can't read \"$path\", the $name picture" } }
+        // It goes online, so it can't be the config, a key or anything else that got here by mistake.
+        if !is_picture(bytes) { fail Problem { msg: "\"$path\", the $name picture, isn't a picture. Use a PNG, JPEG, GIF, WebP, AVIF or SVG" } }
         out.push((collection_file(name, source), bytes))
     }
     out
 }
 
-priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Problem } {
-    let dir = std.path.join(build, "json")
-    fresh_dir(dir)?
+/// Every file of build/json, one at a time: its name and its bytes.
+priv fn each_json(plan: Plan, take: (str, [u8]) -> () fails E) fails E {
     let all = std.bytes.Bytes.new()
     all.push_str("[\n")
     for slot in 0..plan.tokens.len() {
         let json = token_json(plan, slot)
         if slot > 0 { all.push_str(",\n") }
         all.push_bytes(json)
-        save(std.path.join(dir, "${plan.cfg.start_id + slot}.json"), std.bytes.Bytes.into_vec(move json))?
+        take("${plan.cfg.start_id + slot}.json", json)?
     }
     all.push_str("]\n")
-    save(std.path.join(dir, "_metadata.json"), std.bytes.Bytes.into_vec(move all))?
-    save(std.path.join(dir, "collection.json"), std.bytes.Bytes.into_vec(collection_json(plan)))?
+    take("_metadata.json", all)?
+    take("collection.json", collection_json(plan))?
+}
+
+priv fn write_metadata(plan: Plan, build: str) needs { std.sys.Fs } fails { Problem } {
+    let dir = std.path.join(build, "json")
+    fresh_dir(dir)?
+    each_json(plan) { name: str, bytes: [u8] => save(std.path.join(dir, name), bytes.to_vec())? }?
     // Next to the folder, not in it: uploading it there would give the whole deal away.
     save(std.path.join(build, "gallery.json"), std.bytes.Bytes.into_vec(gallery_json(plan)))?
 }
@@ -187,7 +210,7 @@ priv fn run_build(config: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock,
     write_metadata(plan, build)?
     save(std.path.join(build, "deal.txt"), std.bytes.of_str("${deal_hash(plan)}\n"))?
     let ms = timer.elapsed_ms()
-    say("$total tokens in ${ms / 1000}.${ms % 1000 / 100}s\nprovenance $provenance\n\nNext: upload the folder build/images to IPFS, then run\n\n  blood run -- metadata ipfs://IMAGES_FOLDER_CID\n")?
+    say("$total tokens in ${ms / 1000}.${ms % 1000 / 100}s\nprovenance $provenance\n\nNext: blood run -- upload\n\nOr upload the folder build/images to IPFS yourself, then run\n\n  blood run -- metadata ipfs://IMAGES_FOLDER_CID\n")?
 }
 
 /// The address to put in `image_base`, from whatever an IPFS service hands you: `ipfs://CID`, a bare CID,
@@ -236,18 +259,19 @@ pub fn with_image_base(text: str, address: str) -> Option<str> {
     if done { .Some(out) } else { .None }
 }
 
-priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
-    let next = "\nNext: upload the folder build/json the same way, then give its address to your contract.\nWith BloodMint, run this there and paste the address under Art:\n\n  blood run owner.main\n"
-    if !given.is_empty() {
-        let .Some(address) = image_address(given) else { fail Problem { msg: "\"$given\" isn't the address of a folder. Use ipfs://..., the folder's CID, or an https:// address" } }
-        let text = std.sys.Fs.read_text(config) catch { _ => fail Problem { msg: "can't read \"$config\"" } }
-        let .Some(changed) = with_image_base(text, address) else { fail Problem { msg: "couldn't set image_base in \"$config\"" } }
-        save(config, std.bytes.of_str(changed))?
-    }
-    let plan = read_plan(config)?
-    if plan.cfg.image_base.contains("REPLACE_ME") { fail Problem { msg: "upload build/images first, then run: blood run -- metadata ipfs://THE_FOLDER_CID" } }
+/// Put an address in the config. Empty leaves the config as it is.
+priv fn set_address(config: str, given: str) needs { std.sys.Fs } fails { Problem } {
+    if given.is_empty() { return }
+    let .Some(address) = image_address(given) else { fail Problem { msg: "\"$given\" isn't the address of a folder. Use ipfs://..., the folder's CID, or an https:// address" } }
+    let text = std.sys.Fs.read_text(config) catch { _ => fail Problem { msg: "can't read \"$config\"" } }
+    let .Some(changed) = with_image_base(text, address) else { fail Problem { msg: "couldn't set image_base in \"$config\"" } }
+    // A new file takes the old one's place in one step, so a crash or a full disk can't cost you your config.
+    try { std.sys.Fs.write(std.path.resolve(config)?, std.bytes.of_str(changed))? } catch { _ => fail Problem { msg: "can't write \"$config\". Is the disk full?" } }
+}
+
+/// Stops unless the images in `build` are the ones this plan deals.
+priv fn check_drawn(plan: Plan, build: str) needs { std.sys.Fs } fails { Problem } {
     if plan.cfg.animation.contains("REPLACE_ME") { fail Problem { msg: "animation still says REPLACE_ME. Put the address of your uploaded files there, with {id} where the number goes" } }
-    let build = std.path.join(root_of(config), "build")
     let drawn = std.sys.Fs.read_text(std.path.join(build, "deal.txt")) catch {
         std.sys.IoError { .. } => fail Problem { msg: "there is no finished build yet. Run the build command first" },
         std.Malformed { .. } => "",
@@ -255,6 +279,15 @@ priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio 
     if drawn.trim() != deal_hash(plan) {
         fail Problem { msg: "the traits have changed since the images were drawn, so new metadata wouldn't match them. Run the build command again" }
     }
+}
+
+priv fn run_metadata(config: str, given: str) needs { std.sys.Fs, std.sys.Stdio } fails { Problem } {
+    let next = "\nNext: upload the folder build/json the same way, then give its address to your contract.\nWith BloodMint, run this there and paste the address under Art:\n\n  blood run owner.main\n"
+    set_address(config, given)?
+    let plan = read_plan(config)?
+    if plan.cfg.image_base.contains("REPLACE_ME") { fail Problem { msg: "upload build/images first, then run: blood run -- metadata ipfs://THE_FOLDER_CID" } }
+    let build = std.path.join(root_of(config), "build")
+    check_drawn(plan, build)?
     write_metadata(plan, build)?
     say("${plan.tokens.len()} metadata files now point at ${plan.cfg.image_base}\n$next")?
 }
@@ -303,6 +336,8 @@ priv fn run_preview(config: str, count: u64) needs { std.sys.Fs, std.sys.Stdio, 
     say("drew $n of ${plan.tokens.len()} tokens in $path\n")?
 }
 
+/// Every command but `upload`. None of these can reach the network or start a program: they don't ask for
+/// `Net` or `Process`, so the compiler refuses code here that would.
 priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { Problem } {
     let a = parse_args(args)?
     match a.verb {
@@ -316,14 +351,16 @@ priv fn run(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, st
         "preview" => run_preview(a.config, a.count)?,
         "build" => run_build(a.config)?,
         "metadata" => run_metadata(a.config, a.address)?,
-        _ => fail Problem { msg: "there is no \"${a.verb}\" command. Use check, preview, build or metadata" },
+        "upload" => fail Problem { msg: "put upload first: blood run -- upload --config FILE" },
+        _ => fail Problem { msg: "there is no \"${a.verb}\" command. Use check, preview, build, metadata or upload" },
     }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         try {
-            run(std.os.args())?
+            let args = std.os.args()
+            if args.len() > 0 && args[0] == "upload" { run_upload(args)? } else { run(args)? }
             0
         } catch {
             Problem { msg } => {

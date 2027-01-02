@@ -1,0 +1,128 @@
+/// The sample collection: little blood bags. `blood run sample.main` draws every layer again.
+///
+/// Each trait is a few lines of SVG on a 400 by 400 sheet. Change one, run it, and look at `blood run -- preview`.
+namespace sample
+
+const INK: str = "#3b0716"
+const SIZE: u64 = 1024
+
+/// One file in a layer's folder. The number is its weight.
+struct Trait { name: str, weight: u64, art: str }
+
+struct Layer { folder: str, traits: Vec<Trait> }
+
+/// An outline, in ink.
+fn line(width: u64) -> str { "stroke='$INK' stroke-width='$width' stroke-linejoin='round' stroke-linecap='round'" }
+
+/// A shape with an outline.
+fn shape(path: str, fill: str, width: u64) -> str { "<path d='$path' fill='$fill' ${line(width)}/>" }
+
+/// Only an outline.
+fn stroke(path: str, width: u64) -> str { shape(path, "none", width) }
+
+/// The same path on both sides of the bag.
+fn both(art: str) -> str { "$art<g transform='translate(400 0) scale(-1 1)'>$art</g>" }
+
+// Behind everything.
+
+fn room(color: str) -> str { "<rect width='400' height='400' fill='$color'/>" }
+
+// Behind the bag.
+
+const BAT: str = "M104 226q-54-54-90-38q20 14 16 42q16-6 22 14q14-12 24 8q10-10 28 0z"
+const WING: str = "M104 236q-28-62-84-58q-16 2-12 16q3 9 14 9q-8 16 8 22q6 3 12 0q-3 16 12 19q8 2 14-4q2 14 16 13z"
+const HORN: str = "M122 128q-26-22-12-62q12 32 46 38z"
+
+fn halo() -> str {
+    "<ellipse cx='200' cy='38' rx='66' ry='16' fill='none' stroke='$INK' stroke-width='24'/><ellipse cx='200' cy='38' rx='66' ry='16' fill='none' stroke='#ffd23e' stroke-width='10'/>"
+}
+
+// The bag, with what's in it.
+
+const BODY: str = "M126 116h148q20 0 22 20l14 172q2 38-36 38H126q-38 0-36-38l14-172q2-20 22-20z"
+const HOOK: str = "M176 116v-26q0-22 24-22t24 22v26"
+
+fn bag(dark: str, light: str) -> str {
+    let legs = "<path d='M140 340v30q0 10 12 10t12-10v-30zM236 340v30q0 10 12 10t12-10v-30z' fill='$dark' ${line(11)}/>"
+    let hook = "<path d='$HOOK' fill='none' stroke='$INK' stroke-width='28'/><path d='$HOOK' fill='none' stroke='#fff' stroke-width='9'/>"
+    let level = "<path d='M100 180q25-14 50 0t50 0 50 0 50 0L310 308q2 38-36 38H126q-38 0-36-38z' fill='$dark'/>"
+    let wave = "<path d='M100 180q25-14 50 0t50 0 50 0 50 0l1.3 16q-25 14-50.500 0t-50.500 0-50.500 0-50.800 0z' fill='$light'/>"
+    let shine = "<path d='M112 290l8-98' stroke='#fff' stroke-opacity='.75' stroke-width='11' stroke-linecap='round'/><circle cx='110' cy='314' r='6' fill='#fff' fill-opacity='.75'/>"
+    "$hook$legs<path d='$BODY' fill='#fff'/>$level$wave<path d='$BODY' fill='none' ${line(11)}/>$shine"
+}
+
+// The face.
+
+fn eye(x: u64, big: bool) -> str {
+    if big { return "<ellipse cx='$x' cy='243' rx='24' ry='29' fill='$INK'/><circle cx='${x + 9}' cy='231' r='10' fill='#fff'/><circle cx='${x - 9}' cy='255' r='5' fill='#fff'/>" }
+    "<ellipse cx='$x' cy='246' rx='13' ry='17' fill='$INK'/><circle cx='${x + 5}' cy='239' r='5' fill='#fff'/>"
+}
+
+/// Every pair of eyes comes with cheeks.
+fn eyes(art: str) -> str { "<g fill='#ff5c7c' fill-opacity='.62'><ellipse cx='124' cy='275' rx='15' ry='9'/><ellipse cx='276' cy='275' rx='15' ry='9'/></g>$art" }
+
+const HEART: str = "M150 268q-29-20-29-38q0-15 14-15q11 0 15 11q4-11 15-11q14 0 14 15q0 18-29 38z"
+
+fn layers() -> Vec<Layer> {
+    [
+        Layer { folder: "Room", traits: [
+            Trait { name: "Mint", weight: 22, art: room("#bff0dc") },
+            Trait { name: "Blush", weight: 20, art: room("#ffd0da") },
+            Trait { name: "Cream", weight: 20, art: room("#fff1d6") },
+            Trait { name: "Sky", weight: 18, art: room("#c5e4ff") },
+            Trait { name: "Lilac", weight: 14, art: room("#e2d3ff") },
+            Trait { name: "Night", weight: 5, art: room("#5b2340") },
+        ] },
+        Layer { folder: "Back", traits: [
+            Trait { name: "Nothing", weight: 58, art: "" },
+            Trait { name: "Horns", weight: 14, art: both(shape(HORN, "#e3123a", 9)) },
+            Trait { name: "Bat wings", weight: 12, art: both(shape(BAT, INK, 9)) },
+            Trait { name: "Angel wings", weight: 9, art: both(shape(WING, "#ffffff", 9)) },
+            Trait { name: "Halo", weight: 7, art: halo() },
+        ] },
+        Layer { folder: "Blood", traits: [
+            Trait { name: "Cherry", weight: 26, art: bag("#e3123a", "#ff5c74") },
+            Trait { name: "Strawberry milk", weight: 17, art: bag("#ff9db4", "#ffc9d6") },
+            Trait { name: "Mint", weight: 15, art: bag("#58cfa4", "#97ebcc") },
+            Trait { name: "Grape", weight: 13, art: bag("#8b5bd6", "#b793f2") },
+            Trait { name: "Blueberry", weight: 11, art: bag("#3f7ae0", "#82aef7") },
+            Trait { name: "Lemonade", weight: 9, art: bag("#ffd23e", "#ffe98c") },
+            Trait { name: "Cola", weight: 6, art: bag("#8a3b2a", "#b5654f") },
+            Trait { name: "Milk", weight: 4, art: bag("#fff0dc", "#fffaf2") },
+        ] },
+        Layer { folder: "Eyes", traits: [
+            Trait { name: "Big", weight: 22, art: eyes("${eye(150, true)}${eye(250, true)}") },
+            Trait { name: "Little", weight: 20, art: eyes("${eye(152, false)}${eye(248, false)}") },
+            Trait { name: "Happy", weight: 15, art: eyes(stroke("M132 252q18-24 36 0M232 252q18-24 36 0", 10)) },
+            Trait { name: "Sleepy", weight: 13, art: eyes(stroke("M132 244q18 14 36 0M232 244q18 14 36 0", 10)) },
+            Trait { name: "Wink", weight: 12, art: eyes("${eye(150, true)}${stroke("M232 250q18-22 36 0", 10)}") },
+            Trait { name: "Grumpy", weight: 9, art: eyes("${eye(152, false)}${eye(248, false)}${stroke("M128 216l38 13M272 216l-38 13", 10)}") },
+            Trait { name: "Fainted", weight: 6, art: eyes(stroke("M138 232l26 26M164 232l-26 26M236 232l26 26M262 232l-26 26", 10)) },
+            Trait { name: "In love", weight: 3, art: eyes(both(shape(HEART, "#ff3d68", 8))) },
+        ] },
+        Layer { folder: "Mouth", traits: [
+            Trait { name: "Smile", weight: 27, art: stroke("M182 262q18 17 36 0", 9) },
+            Trait { name: "Cat", weight: 25, art: stroke("M178 263q11 13 22 0q11 13 22 0", 9) },
+            Trait { name: "Oh", weight: 17, art: "<ellipse cx='200' cy='271' rx='10' ry='12' fill='$INK'/>" },
+            Trait { name: "Yum", weight: 16, art: "${shape("M203 268q1 22 13 20t8-24z", "#ff6b86", 7)}${stroke("M178 260q22 19 44 0", 9)}" },
+            Trait { name: "Fangs", weight: 12, art: "${shape("M179 262h42q-3 24-21 24t-21-24z", INK, 7)}<path d='M184 263l5 11 5-11zM206 263l5 11 5-11z' fill='#fff'/>" },
+        ] },
+        Layer { folder: "Extra", traits: [
+            Trait { name: "Nothing", weight: 30, art: "" },
+            Trait { name: "Plaster", weight: 15, art: "<g transform='rotate(-24 270 196)'><rect x='232' y='182' width='76' height='28' rx='14' fill='#ffd9a8' ${line(8)}/><rect x='257' y='186' width='26' height='20' fill='#f6bd80'/></g>" },
+            Trait { name: "Bow", weight: 14, art: "<g fill='#ff5c86' ${line(9)}><path d='M266 128l-46-28v56zM266 128l46-28v56z'/><circle cx='266' cy='128' r='14'/></g>" },
+            Trait { name: "Sprout", weight: 12, art: "${stroke("M150 114v-30", 9)}${shape("M150 84q-36 4-42-30q38-4 42 30zM150 84q36 4 42-30q-38-4-42 30z", "#58cfa4", 8)}" },
+            Trait { name: "Nurse cap", weight: 11, art: "${shape("M132 122l-16-68q84-26 168 0l-16 68q-68-16-136 0z", "#ffffff", 9)}<path d='M200 62v34M183 79h34' stroke='#e3123a' stroke-width='12' stroke-linecap='round'/>" },
+            Trait { name: "Eye patch", weight: 8, art: "${stroke("M101 190l124 24M280 244l24 6", 8)}${shape("M222 212q30-10 60 0q5 45-30 52q-35-7-30-52z", "#ffffff", 9)}<path d='M252 226v20M242 236h20' stroke='#e3123a' stroke-width='8' stroke-linecap='round'/>" },
+            Trait { name: "Headphones", weight: 6, art: "${stroke("M92 210q-14-150 108-150t108 150", 26)}<path d='M92 210q-14-150 108-150t108 150' fill='none' stroke='#82aef7' stroke-width='9'/>${both("<rect x='64' y='190' width='42' height='76' rx='20' fill='#3f7ae0' ${line(9)}/>")}" },
+            Trait { name: "Crown", weight: 3, art: "${shape("M136 120l-14-74 40 30 38-48 38 48 40-30-14 74q-64-14-128 0z", "#ffd23e", 9)}<circle cx='200' cy='92' r='9' fill='#e3123a'/>" },
+        ] },
+    ]
+}
+
+/// The one of one: a golden bag.
+fn golden() -> str {
+    let rays = ""
+    for i in 0..12 { rays.push("<path d='M200 220L170-120h60z' fill='#ffe98c' transform='rotate(${i * 30} 200 220)'/>") }
+    "${room("#ffd23e")}$rays${both(shape(WING, "#ffffff", 9))}${bag("#f2a900", "#ffd65c")}${eyes(both(shape(HEART, "#ff3d68", 8)))}${stroke("M178 263q11 13 22 0q11 13 22 0", 9)}"
+}
